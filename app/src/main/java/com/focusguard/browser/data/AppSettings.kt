@@ -10,6 +10,7 @@ data class AppSettings(
     val blockWebRtc: Boolean = false,
     val logging: Boolean = true,
     val thirdPartyCookies: Boolean = true,
+    val googleLoginCompat: Boolean = true,
     val lastUrl: String = "https://example.com",
 )
 

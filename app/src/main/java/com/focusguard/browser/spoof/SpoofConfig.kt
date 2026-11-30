@@ -1,5 +1,6 @@
 package com.focusguard.browser.spoof
 
+import com.focusguard.browser.web.isGoogleAuthUrl
 import kotlinx.serialization.Serializable
 
 /**
@@ -15,9 +16,11 @@ data class SpoofConfig(
     val uaString: String = DEFAULT_UA,
     val blockWebRtc: Boolean = false,
     val logging: Boolean = true,
+    val googleLoginCompat: Boolean = true,
 ) {
     fun isEnabledFor(origin: String?): Boolean {
         if (origin.isNullOrBlank()) return false
+        if (isGoogleAuthUrl(origin)) return false
         if (origin in disabledOrigins) return false
         if (origin in enabledOrigins) return true
         return enabledByDefault

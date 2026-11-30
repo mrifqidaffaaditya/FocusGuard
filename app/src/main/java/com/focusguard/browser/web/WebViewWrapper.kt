@@ -1,16 +1,23 @@
 package com.focusguard.browser.web
 
 import android.annotation.SuppressLint
+import android.app.Activity
+import android.app.Dialog
 import android.content.Context
+import android.content.ContextWrapper
 import android.graphics.Bitmap
 import android.os.Handler
 import android.os.Looper
+import android.os.Message
+import android.view.KeyEvent
+import android.view.Window
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -45,10 +52,20 @@ class WebViewWrapper(
         encodeDefaults = true
         ignoreUnknownKeys = true
     }
+    private val hostContext = context
     private val mainHandler = Handler(Looper.getMainLooper())
     private val supportsDocumentStart =
         WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
     private val defaultUserAgent = WebSettings.getDefaultUserAgent(context)
+
+    /**
+     * WebView UA with the Android WebView markers removed. Google's OAuth pages
+     * reject requests whose UA contains `; wv` / `Version/4.0`, so the opt-in
+     * compatibility mode presents the same engine as a regular Chrome browser.
+     */
+    private val compatUserAgent: String = defaultUserAgent
+        .replace(Regex(";?\\s*wv\\b"), "")
+        .replace(Regex("Version/\\d+(\\.\\d+)*\\s*"), "")
 
     private var config: SpoofConfig = initialConfig
     private var httpsOnly: Boolean = initialHttpsOnly
@@ -57,6 +74,8 @@ class WebViewWrapper(
     private var scriptHandler: ScriptHandler? = null
     private var fallbackInjected = false
     private var destroyed = false
+    private var popupDialog: Dialog? = null
+    private var popupWebView: WebView? = null
 
     val webView: WebView = WebView(context)
 
@@ -71,13 +90,13 @@ class WebViewWrapper(
             builtInZoomControls = true
             displayZoomControls = false
             mediaPlaybackRequiresUserGesture = false
-            javaScriptCanOpenWindowsAutomatically = false
-            setSupportMultipleWindows(false)
+            javaScriptCanOpenWindowsAutomatically = true
+            setSupportMultipleWindows(true)
             allowFileAccess = false
             allowContentAccess = false
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             cacheMode = WebSettings.LOAD_DEFAULT
-            userAgentString = defaultUserAgent
+            userAgentString = effectiveUserAgent()
         }
 
         CookieManager.getInstance().apply {
@@ -92,6 +111,16 @@ class WebViewWrapper(
                 if (!title.isNullOrBlank()) {
                     onEvent(BrowserEvent.TitleChanged(tabId, title))
                 }
+            }
+
+            override fun onCreateWindow(
+                view: WebView?,
+                isDialog: Boolean,
+                isUserGesture: Boolean,
+                resultMsg: Message?,
+            ): Boolean {
+                val message = resultMsg ?: return false
+                return showPopupWindow(message)
             }
         }
         webView.webViewClient = object : WebViewClient() {
@@ -133,10 +162,13 @@ class WebViewWrapper(
                 val scheme = uri.scheme?.lowercase(Locale.ROOT).orEmpty()
                 if (request.isForMainFrame) {
                     val target = uri.toString()
-                    if (isGoogleAuthUrl(target)) {
-                        // Google blocks OAuth inside embedded WebViews. Hand the
-                        // page to a real browser (Custom Tabs) instead of trying
-                        // to disguise the WebView user agent.
+                    if (!config.googleLoginCompat && isGoogleOAuthEndpoint(target)) {
+                        // Google refuses to serve OAuth authorization pages in
+                        // embedded WebViews. Hand only those pages to a real
+                        // browser. When the opt-in compatibility UA is active we
+                        // keep the flow inside the app so the session cookie is
+                        // stored in FocusGuard. GSI popups (/gsi/...) are handled
+                        // by a real WebView popup so window.opener keeps working.
                         onEvent(BrowserEvent.GoogleLoginDetected(tabId, target))
                         return true
                     }
@@ -169,6 +201,27 @@ class WebViewWrapper(
                         BrowserEvent.Error(
                             tabId,
                             "Gagal memuat halaman: ${error?.description ?: ""}",
+                        ),
+                    )
+                }
+            }
+
+            override fun onReceivedHttpError(
+                view: WebView?,
+                request: WebResourceRequest?,
+                errorResponse: WebResourceResponse?,
+            ) {
+                super.onReceivedHttpError(view, request, errorResponse)
+                if (request?.isForMainFrame == true &&
+                    errorResponse?.statusCode == 403 &&
+                    isGoogleAuthUrl(request.url.toString())
+                ) {
+                    // Google's "disallowed_useragent" page. Offer the browser
+                    // fallback instead of leaving the user on a dead page.
+                    onEvent(
+                        BrowserEvent.GoogleLoginDetected(
+                            tabId,
+                            request.url.toString(),
                         ),
                     )
                 }
@@ -245,7 +298,7 @@ class WebViewWrapper(
             }
         }
 
-        webView.settings.userAgentString = if (uaSpoof) newConfig.uaString else defaultUserAgent
+        webView.settings.userAgentString = effectiveUserAgent()
 
         val enabled = config.isEnabledFor(originOf(webView.url))
         val configJson = json.encodeToString(SpoofConfig.serializer(), newConfig)
@@ -256,6 +309,25 @@ class WebViewWrapper(
                 "}}catch(e){}})()",
         )
         notifyStatus(webView.url)
+    }
+
+    /**
+     * Switches the tab between the normal WebView UA and the Chrome-like UA
+     * used by the opt-in Google login compatibility mode.
+     */
+    fun setGoogleCompat(enabled: Boolean) {
+        config = config.copy(
+            googleLoginCompat = enabled,
+            uaSpoof = enabled || config.uaSpoof,
+        )
+        if (enabled) uaSpoof = true
+        webView.settings.userAgentString = effectiveUserAgent()
+    }
+
+    private fun effectiveUserAgent(): String = when {
+        config.googleLoginCompat -> compatUserAgent
+        uaSpoof -> config.uaString
+        else -> defaultUserAgent
     }
 
     fun setThirdPartyCookies(enabled: Boolean) {
@@ -281,6 +353,9 @@ class WebViewWrapper(
         if (destroyed) return
         destroyed = true
         mainHandler.removeCallbacksAndMessages(null)
+        runCatching { popupDialog?.dismiss() }
+        popupDialog = null
+        popupWebView = null
         runCatching { scriptHandler?.remove() }
         scriptHandler = null
         runCatching { webView.removeJavascriptInterface(BRIDGE_NAME) }
@@ -290,6 +365,124 @@ class WebViewWrapper(
         runCatching { webView.removeAllViews() }
         runCatching { webView.destroy() }
         flushCookies()
+    }
+
+    /**
+     * Google Identity Services opens its account picker with `window.open()` and
+     * expects `window.opener` + `postMessage` to survive. A real WebView popup
+     * (instead of a new tab or a Custom Tab) keeps that handshake intact, and it
+     * shares the same WebView cookie jar as the main page.
+     */
+    private fun showPopupWindow(resultMsg: Message): Boolean {
+        val activity = activityOf(hostContext) ?: return false
+        val transport = resultMsg.obj as? WebView.WebViewTransport ?: return false
+
+        val popup = WebView(activity)
+        popup.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            databaseEnabled = true
+            setSupportMultipleWindows(true)
+            javaScriptCanOpenWindowsAutomatically = true
+            mediaPlaybackRequiresUserGesture = false
+            loadWithOverviewMode = true
+            useWideViewPort = true
+            setSupportZoom(true)
+            builtInZoomControls = true
+            displayZoomControls = false
+            allowFileAccess = false
+            allowContentAccess = false
+            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            cacheMode = WebSettings.LOAD_DEFAULT
+            userAgentString = webView.settings.userAgentString
+        }
+        CookieManager.getInstance().setAcceptThirdPartyCookies(popup, thirdPartyCookies)
+
+        val dialog = Dialog(activity).apply {
+            requestWindowFeature(Window.FEATURE_NO_TITLE)
+            setCanceledOnTouchOutside(false)
+            setContentView(popup)
+            setOnKeyListener { _, keyCode, event ->
+                if (keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
+                    if (popup.canGoBack()) {
+                        popup.goBack()
+                        true
+                    } else {
+                        dismiss()
+                        true
+                    }
+                } else {
+                    false
+                }
+            }
+        }
+        popup.webChromeClient = object : WebChromeClient() {
+            override fun onCloseWindow(window: WebView?) {
+                super.onCloseWindow(window)
+                runCatching { dialog.dismiss() }
+            }
+        }
+        popup.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(
+                view: WebView?,
+                request: WebResourceRequest?,
+            ): Boolean {
+                val scheme = request?.url?.scheme?.lowercase(Locale.ROOT).orEmpty()
+                return scheme != "http" && scheme != "https" && scheme != "about"
+            }
+
+            override fun onReceivedHttpError(
+                view: WebView?,
+                request: WebResourceRequest?,
+                errorResponse: WebResourceResponse?,
+            ) {
+                super.onReceivedHttpError(view, request, errorResponse)
+                if (request?.isForMainFrame == true &&
+                    errorResponse?.statusCode == 403 &&
+                    isGoogleAuthUrl(request.url.toString())
+                ) {
+                    onEvent(
+                        BrowserEvent.GoogleLoginDetected(
+                            tabId,
+                            request.url.toString(),
+                        ),
+                    )
+                }
+            }
+        }
+        dialog.setOnDismissListener {
+            runCatching { popup.stopLoading() }
+            runCatching { popup.destroy() }
+            if (popupWebView === popup) popupWebView = null
+            if (popupDialog === dialog) popupDialog = null
+            flushCookies()
+        }
+
+        popupDialog?.dismiss()
+        popupDialog = dialog
+        popupWebView = popup
+        if (runCatching { dialog.show() }.isFailure) {
+            runCatching { popup.destroy() }
+            popupDialog = null
+            popupWebView = null
+            return false
+        }
+        dialog.window?.setLayout(
+            (activity.resources.displayMetrics.widthPixels * 0.95f).toInt(),
+            (activity.resources.displayMetrics.heightPixels * 0.9f).toInt(),
+        )
+        transport.webView = popup
+        resultMsg.sendToTarget()
+        return true
+    }
+
+    private fun activityOf(context: Context): Activity? {
+        var current: Context? = context
+        while (current != null) {
+            if (current is Activity) return current
+            current = (current as? ContextWrapper)?.baseContext
+        }
+        return null
     }
 
     private fun emitNavigationState(view: WebView?) {

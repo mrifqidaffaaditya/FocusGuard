@@ -42,6 +42,9 @@ object InjectedScripts {
     state.enabled = !!CFG.enabledByDefault;
     if (CFG.enabledOrigins && CFG.enabledOrigins.indexOf(origin) >= 0) { state.enabled = true; }
     if (CFG.disabledOrigins && CFG.disabledOrigins.indexOf(origin) >= 0) { state.enabled = false; }
+    if (origin && (origin.indexOf('accounts.google.com') >= 0 || origin.indexOf('accounts.google.') >= 0)) {
+      state.enabled = false;
+    }
   } catch (e) {
     state.enabled = !!CFG.enabledByDefault;
   }
@@ -294,30 +297,9 @@ object InjectedScripts {
     fail('__fg', e);
   }
 
-  // Route window.open()/target=_blank into a real FocusGuard tab instead of a
-  // popup window that WebView cannot display.
-  try {
-    var realOpen = window.open;
-    window.open = function (url) {
-      try {
-        if (url && window.FocusGuardBridge && window.FocusGuardBridge.openUrl) {
-          var targetUrl = String(url);
-          try { targetUrl = new URL(targetUrl, location.href).href; } catch (e) {}
-          window.FocusGuardBridge.openUrl(targetUrl);
-          return null;
-        }
-      } catch (e) {}
-      try {
-        return realOpen ? realOpen.apply(window, arguments) : null;
-      } catch (e) {
-        return null;
-      }
-    };
-    state.patches.windowOpen = true;
-  } catch (e) {
-    fail('windowOpen', e);
-  }
-
+  // Route target=_blank links into a real FocusGuard tab. window.open() is
+  // handled natively by WebView's multi-window support so Google Identity
+  // Services keeps a valid window.opener and can postMessage back.
   try {
     doc.addEventListener('click', function (event) {
       var node = event.target;

@@ -39,3 +39,18 @@ fun isGoogleAuthUrl(url: String?): Boolean {
     val host = hostOf(url) ?: return false
     return host == "accounts.google.com" || host.endsWith(".accounts.google.com")
 }
+
+/**
+ * True only for the OAuth authorization endpoints that Google refuses to serve
+ * inside a WebView. Google Identity Services popups (`/gsi/...`) are not OAuth
+ * authorization endpoints and must be allowed to load in a real WebView popup,
+ * otherwise their `window.opener` / `postMessage` handshake breaks.
+ */
+fun isGoogleOAuthEndpoint(url: String?): Boolean {
+    if (!isGoogleAuthUrl(url)) return false
+    val path = runCatching { Uri.parse(url).path?.lowercase(Locale.ROOT) }.getOrNull()
+        ?: return false
+    return path.contains("/o/oauth2/") ||
+        path.contains("/oauth2/") ||
+        path.contains("/oauth/")
+}

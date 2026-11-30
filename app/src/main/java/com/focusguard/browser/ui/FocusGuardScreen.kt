@@ -181,13 +181,13 @@ fun FocusGuardScreen(viewModel: BrowserViewModel) {
     LaunchedEffect(
         state.config,
         state.settings.httpsOnly,
-        state.settings.uaSpoof,
         state.settings.thirdPartyCookies,
+        state.settings.googleLoginCompat,
     ) {
         tabManager.updateDefaults(
             config = state.config,
             httpsOnly = state.settings.httpsOnly,
-            uaSpoof = state.settings.uaSpoof,
+            uaSpoof = state.config.uaSpoof,
             thirdPartyCookies = state.settings.thirdPartyCookies,
         )
     }
@@ -270,10 +270,15 @@ fun FocusGuardScreen(viewModel: BrowserViewModel) {
 
     state.pendingGoogleAuthUrl?.let { url ->
         GoogleLoginDialog(
+            compatEnabled = state.settings.googleLoginCompat,
             onDismiss = viewModel::dismissGoogleAuth,
             onOpenBrowser = {
                 openCustomTab(context, url)
                 viewModel.dismissGoogleAuth()
+            },
+            onUseCompatMode = {
+                viewModel.enableGoogleLoginCompat()
+                tabManager.setGoogleCompat(true)
             },
         )
     }
@@ -453,24 +458,44 @@ private fun TabChip(
 
 @Composable
 private fun GoogleLoginDialog(
+    compatEnabled: Boolean,
     onDismiss: () -> Unit,
     onOpenBrowser: () -> Unit,
+    onUseCompatMode: () -> Unit,
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Login Google") },
         text = {
             Text(
-                "Google memblokir login di dalam WebView. Supaya aman, halaman login " +
-                    "dibuka di browser resmi (Chrome Custom Tabs). Setelah login di sana, " +
-                    "kembali ke FocusGuard untuk melanjutkan.",
+                if (compatEnabled) {
+                    "Google menolak halaman login di dalam WebView (Error 403).\n\n" +
+                        "Jika Anda membuka di browser luar (Chrome), proses login berjalan di Chrome " +
+                        "dan sesi login tidak otomatis tersambung ke FocusGuard. " +
+                        "Pada beberapa situs (seperti alur popup), hal ini dapat menyebabkan " +
+                        "halaman terhenti pada status 'Processing your request'."
+                } else {
+                    "Google memblokir halaman login di dalam WebView standar.\n\n" +
+                        "• Coba di dalam app: aktifkan mode kompatibel (UA Chrome murni) agar login " +
+                        "selesai dan sesi tersimpan langsung di FocusGuard.\n\n" +
+                        "• Buka di browser luar: buka lewat Chrome (sesi login mungkin tidak masuk ke FocusGuard)."
+                },
             )
         },
         confirmButton = {
-            TextButton(onClick = onOpenBrowser) { Text("Buka browser") }
+            if (compatEnabled) {
+                TextButton(onClick = onOpenBrowser) { Text("Buka browser luar") }
+            } else {
+                TextButton(onClick = onUseCompatMode) { Text("Coba di dalam app") }
+            }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Batal") }
+            Row {
+                TextButton(onClick = onDismiss) { Text("Batal") }
+                if (!compatEnabled) {
+                    TextButton(onClick = onOpenBrowser) { Text("Buka browser luar") }
+                }
+            }
         },
     )
 }
@@ -597,6 +622,14 @@ private fun SettingsSheet(
 
             SettingsSection("Sesi & login")
             SettingSwitch(
+                title = "Mode kompatibel login Google",
+                description = "Gunakan User-Agent Chrome murni dan popup multi-jendela untuk menyelesaikan login Google langsung di dalam aplikasi.",
+                checked = state.settings.googleLoginCompat,
+                onCheckedChange = { value ->
+                    onUpdateSettings { it.copy(googleLoginCompat = value) }
+                },
+            )
+            SettingSwitch(
                 title = "Cookie pihak ketiga",
                 description = "Diperlukan banyak situs login. Matikan untuk privasi lebih ketat.",
                 checked = state.settings.thirdPartyCookies,
@@ -612,8 +645,7 @@ private fun SettingsSheet(
             )
             Spacer(Modifier.height(6.dp))
             Text(
-                text = "Login Google: Google memblokir OAuth di WebView. FocusGuard akan " +
-                    "menawarkan membuka halaman login di Chrome Custom Tabs.",
+                text = "Login Google: FocusGuard memakai User-Agent Chrome murni dan mendukung popup akun agar sesi tersimpan langsung di dalam aplikasi.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

@@ -250,6 +250,17 @@ class BrowserViewModel @Inject constructor(
         _uiState.update { it.copy(pendingGoogleAuthUrl = null) }
     }
 
+    /**
+     * Persists the opt-in Google login compatibility mode. The screen applies the
+     * UA to the live tabs immediately through [com.focusguard.browser.web.TabManager].
+     */
+    fun enableGoogleLoginCompat() {
+        _uiState.update { it.copy(pendingGoogleAuthUrl = null) }
+        viewModelScope.launch {
+            repository.updateSettings { it.copy(googleLoginCompat = true) }
+        }
+    }
+
     fun onUrlChanged(tabId: String, url: String) {
         updateTab(tabId) { it.copy(url = url) }
         _uiState.update { current ->
@@ -364,10 +375,11 @@ class BrowserViewModel @Inject constructor(
         enabledByDefault = settings.spoofEnabledByDefault,
         enabledOrigins = origins.filterValues { it }.keys,
         disabledOrigins = origins.filterValues { !it }.keys,
-        uaSpoof = settings.uaSpoof,
+        uaSpoof = settings.uaSpoof || settings.googleLoginCompat,
         uaString = SpoofConfig.DEFAULT_UA,
         blockWebRtc = settings.blockWebRtc,
         logging = settings.logging,
+        googleLoginCompat = settings.googleLoginCompat,
     )
 
     private fun persistSession() {

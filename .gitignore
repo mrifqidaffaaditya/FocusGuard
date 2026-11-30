@@ -13,3 +13,4 @@ captures/
 release.keystore
 keystore.properties
 .archive/
+session-*.md

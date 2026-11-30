@@ -21,7 +21,7 @@ class TabManager(
     private var activeTabId: String? = null
 
     private var config: SpoofConfig = SpoofConfig()
-    private var httpsOnly: Boolean = true
+    private var httpsOnly: Boolean = false
     private var uaSpoof: Boolean = false
     private var thirdPartyCookies: Boolean = true
 
@@ -96,6 +96,20 @@ class TabManager(
 
     fun setSpoofEnabled(tabId: String, enabled: Boolean) {
         wrappers[tabId]?.setSpoofEnabled(enabled)
+    }
+
+    /**
+     * Applies the opt-in Google login compatibility UA to every live tab and
+     * reloads the active one so the blocked OAuth page is retried immediately.
+     */
+    fun setGoogleCompat(enabled: Boolean) {
+        config = config.copy(
+            googleLoginCompat = enabled,
+            uaSpoof = enabled || config.uaSpoof,
+        )
+        uaSpoof = enabled || uaSpoof
+        wrappers.values.forEach { it.setGoogleCompat(enabled) }
+        activeTabId?.let { wrappers[it]?.reload() }
     }
 
     fun closeTabs(keepIds: Set<String>) {
