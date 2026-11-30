@@ -76,7 +76,9 @@ Requirements: JDK 17 and Android SDK 34.
 ./gradlew :app:assembleDebug
 ```
 
-The debug APK is written to `app/build/outputs/apk/debug/`.
+The debug APK is written to `app/build/outputs/apk/debug/` and named after the
+version, for example `FocusGuard-1.1.0-debug.apk`. Release builds use
+`FocusGuard-1.1.0-release.apk`.
 
 ## Build with GitHub Actions
 

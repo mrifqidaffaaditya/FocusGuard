@@ -1,3 +1,5 @@
+import com.android.build.gradle.internal.api.BaseVariantOutputImpl
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -37,6 +39,16 @@ android {
             )
             // Release signing is injected by GitHub Actions through
             // -Pandroid.injected.signing.* properties (see build-apk.yml).
+        }
+    }
+
+    // Name APK outputs after the app version, e.g. FocusGuard-1.1.0-release.apk.
+    val appVersion = defaultConfig.versionName ?: "dev"
+    applicationVariants.all {
+        val variant = this
+        outputs.all {
+            (this as BaseVariantOutputImpl).outputFileName =
+                "FocusGuard-$appVersion-${variant.buildType.name}.apk"
         }
     }
 
