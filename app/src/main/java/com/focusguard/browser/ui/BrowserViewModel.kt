@@ -278,6 +278,8 @@ class BrowserViewModel @Inject constructor(
         val connType = telemetryManager.getConnectionType()
         val ping = telemetryManager.measurePing(current)
         val ip = telemetryManager.resolveHostIp(current)
+        val speed = telemetryManager.measureBandwidthSpeed()
+        val link = telemetryManager.getLinkBandwidth()
         val isHttps = current.startsWith("https://", ignoreCase = true)
         val mem = telemetryManager.getMemoryMb()
         _uiState.update { state ->
@@ -285,6 +287,8 @@ class BrowserViewModel @Inject constructor(
                 telemetry = TelemetryState(
                     connectionType = connType,
                     pingMs = ping,
+                    bandwidthSpeed = speed,
+                    linkBandwidth = link,
                     hostIp = ip,
                     isSecure = isHttps,
                     securityProtocol = if (isHttps) "TLS 1.3 / HTTPS" else "Insecure HTTP",

@@ -505,34 +505,49 @@ private fun CompactBrowserBar(
                 }
             }
 
-            Spacer(Modifier.width(6.dp))
+            Spacer(Modifier.width(4.dp))
 
-            // Tab Counter Badge Pill (e.g. [ 2 ])
-            Surface(
+            // Prominent Multi-Tab Switcher Button (generous 44x44dp touch area)
+            Box(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(12.dp))
+                    .size(44.dp)
+                    .clip(CircleShape)
                     .clickable(onClick = onToggleTabStrip),
-                shape = RoundedCornerShape(12.dp),
-                color = if (state.showTabStrip) {
-                    MaterialTheme.colorScheme.primaryContainer
-                } else {
-                    MaterialTheme.colorScheme.surfaceVariant
-                },
+                contentAlignment = Alignment.Center,
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = "${state.tabs.size}",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
+                Surface(
+                    modifier = Modifier.size(26.dp),
+                    shape = RoundedCornerShape(7.dp),
+                    color = if (state.showTabStrip) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.surfaceVariant
+                    },
+                    border = BorderStroke(
+                        width = 1.8.dp,
                         color = if (state.showTabStrip) {
-                            MaterialTheme.colorScheme.onPrimaryContainer
+                            MaterialTheme.colorScheme.primary
                         } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
+                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
                         },
-                    )
+                    ),
+                ) {
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = if (state.tabs.size > 99) ":D" else "${state.tabs.size}",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Black,
+                            fontFamily = FontFamily.SansSerif,
+                            color = if (state.showTabStrip) {
+                                MaterialTheme.colorScheme.onPrimary
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
+                        )
+                    }
                 }
             }
 
@@ -629,11 +644,26 @@ private fun TelemetryStatsBar(
                         .background(pingColor),
                 )
                 Text(
-                    text = if (pingVal != null) "${pingVal}ms" else "-- ms",
+                    text = if (pingVal != null) "${pingVal}ms" else "--",
                     fontSize = 10.sp,
                     fontFamily = FontFamily.Monospace,
                     color = pingColor,
                     fontWeight = FontWeight.Bold,
+                )
+
+                Text(
+                    text = "•",
+                    fontSize = 10.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                )
+
+                // Live Bandwidth Speed
+                Text(
+                    text = "↓${telemetry.bandwidthSpeed}",
+                    fontSize = 10.sp,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary,
                 )
             }
 
@@ -942,6 +972,8 @@ private fun TelemetryBottomSheet(
                         "Ping / Latensi",
                         if (telemetry.pingMs != null) "${telemetry.pingMs} ms" else "Mengukur...",
                     )
+                    TelemetryRow("Bandwidth I/O Realtime", "↓ ${telemetry.bandwidthSpeed}")
+                    TelemetryRow("Kapasitas Link Bandwidth", telemetry.linkBandwidth)
                     TelemetryRow("IP Host Web", telemetry.hostIp ?: "Tersambung (DNS)")
                     TelemetryRow("Protokol", telemetry.securityProtocol)
                     TelemetryRow("Memori RAM App", "${telemetry.memoryUsageMb} MB")
