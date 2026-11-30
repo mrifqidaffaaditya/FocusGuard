@@ -53,6 +53,25 @@ jobs:
           fi
           echo "$KEYSTORE_B64" | base64 -d > release.keystore
 
+      - name: Upload debug artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+
+      - name: Build release APK (unsigned, non-tag)
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        run: ./gradlew :app:assembleRelease --no-daemon --stacktrace
+
+      - name: Upload unsigned release artifact
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-release-unsigned-apk
+          path: app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+
       - name: Build release APK
         if: startsWith(github.ref, 'refs/tags/')
         env:
@@ -65,13 +84,6 @@ jobs:
             -Pandroid.injected.signing.store.password=$KEYSTORE_PASS \
             -Pandroid.injected.signing.key.alias=$KEY_ALIAS \
             -Pandroid.injected.signing.key.password=$KEY_PASS
-
-      - name: Upload debug artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: app-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
-          if-no-files-found: error
 
       - name: Upload release artifact
         if: startsWith(github.ref, 'refs/tags/')
