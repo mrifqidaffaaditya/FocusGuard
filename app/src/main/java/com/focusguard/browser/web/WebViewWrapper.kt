@@ -150,7 +150,7 @@ class WebViewWrapper(
                 super.onReceivedError(view, request, error)
                 if (request?.isForMainFrame == true) {
                     onEvent(BrowserEvent.Loading(false))
-                    onEvent(BrowserEvent.Error("Gagal memuat halaman: ${error?.description.orEmpty()}"))
+                    onEvent(BrowserEvent.Error("Gagal memuat halaman: ${error?.description ?: ""}"))
                 }
             }
 
@@ -240,9 +240,7 @@ class WebViewWrapper(
 
     fun destroy() {
         mainHandler.removeCallbacksAndMessages(null)
-        runCatching {
-            scriptHandler?.let { WebViewCompat.removeDocumentStartJavaScript(webView, it) }
-        }
+        runCatching { scriptHandler?.remove() }
         scriptHandler = null
         runCatching { webView.removeJavascriptInterface(BRIDGE_NAME) }
         runCatching { webView.stopLoading() }
@@ -254,9 +252,7 @@ class WebViewWrapper(
 
     private fun registerDocumentStartScript() {
         if (!supportsDocumentStart) return
-        runCatching {
-            scriptHandler?.let { WebViewCompat.removeDocumentStartJavaScript(webView, it) }
-        }
+        runCatching { scriptHandler?.remove() }
         scriptHandler = runCatching {
             WebViewCompat.addDocumentStartJavaScript(
                 webView,
