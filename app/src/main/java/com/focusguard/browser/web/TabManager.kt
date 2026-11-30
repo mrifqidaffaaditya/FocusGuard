@@ -94,6 +94,17 @@ class TabManager(
         wrappers[tabId]?.reload()
     }
 
+    fun recoverTab(tabId: String, fallbackUrl: String) {
+        val old = wrappers.remove(tabId)
+        loadedTabs.remove(tabId)
+        (old?.webView?.parent as? ViewGroup)?.removeView(old?.webView)
+        old?.destroy()
+        val newWrapper = ensureTab(tabId)
+        if (fallbackUrl.isNotBlank()) {
+            newWrapper.loadUrl(fallbackUrl)
+        }
+    }
+
     fun setSpoofEnabled(tabId: String, enabled: Boolean) {
         wrappers[tabId]?.setSpoofEnabled(enabled)
     }

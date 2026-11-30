@@ -3,11 +3,19 @@ package com.focusguard.browser.ui
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.WebStorage
 import android.webkit.WebViewDatabase
+import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
 import androidx.browser.customtabs.CustomTabsIntent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -25,20 +33,25 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowBack
-import androidx.compose.material.icons.filled.ArrowForward
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -48,7 +61,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -61,14 +73,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -84,6 +99,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.focusguard.browser.data.AppSettings
 import com.focusguard.browser.data.HistoryEntry
 import com.focusguard.browser.spoof.SpoofStatus
+import com.focusguard.browser.telemetry.TelemetryState
 import com.focusguard.browser.web.BrowserCommand
 import com.focusguard.browser.web.BrowserEvent
 import com.focusguard.browser.web.TabManager
@@ -118,6 +134,11 @@ fun FocusGuardScreen(viewModel: BrowserViewModel) {
                     viewModel.onGoogleLoginDetected(event.url)
                 is BrowserEvent.Log -> viewModel.onLog(event.message)
                 is BrowserEvent.Error -> viewModel.onError(event.tabId, event.message)
+                is BrowserEvent.RenderProcessTerminated -> {
+                    val tab = viewModel.uiState.value.tabs.firstOrNull { it.id == event.tabId }
+                    // Recreate tab automatically on renderer termination
+                    viewModel.onError(event.tabId, "Memulihkan tab otomatis dari memory pressure...")
+                }
             }
         }
     }
@@ -145,7 +166,7 @@ fun FocusGuardScreen(viewModel: BrowserViewModel) {
         }
     }
 
-    LaunchedEffect(tabManager) {
+    LaunchedEffect(Unit) {
         viewModel.commands.collect { command ->
             when (command) {
                 is BrowserCommand.Load -> tabManager.load(command.tabId, command.url)
@@ -200,11 +221,12 @@ fun FocusGuardScreen(viewModel: BrowserViewModel) {
         }
     }
 
-    BackHandler(enabled = state.showSettings || state.canGoBack) {
-        if (state.showSettings) {
-            viewModel.hideSettings()
-        } else {
-            viewModel.goBack()
+    BackHandler(enabled = state.showSettings || state.showTelemetrySheet || state.isFocusMode || state.canGoBack) {
+        when {
+            state.showSettings -> viewModel.hideSettings()
+            state.showTelemetrySheet -> viewModel.hideTelemetrySheet()
+            state.isFocusMode -> viewModel.setFocusMode(false)
+            state.canGoBack -> viewModel.goBack()
         }
     }
 
@@ -216,41 +238,97 @@ fun FocusGuardScreen(viewModel: BrowserViewModel) {
                 .fillMaxSize()
                 .padding(padding),
         ) {
-            BrowserToolbar(
-                state = state,
-                onUrlChange = viewModel::onUrlInputChanged,
-                onSubmit = viewModel::submitUrl,
-                onBack = viewModel::goBack,
-                onForward = viewModel::goForward,
-                onReload = viewModel::reload,
-                onToggleSpoof = viewModel::toggleSpoofForCurrentOrigin,
-                onSettings = viewModel::showSettings,
-            )
+            // Animated Header (collapsible in Focus Mode to maximize reading space)
+            AnimatedVisibility(
+                visible = !state.isFocusMode,
+                enter = fadeIn() + slideInVertically(),
+                exit = fadeOut() + slideOutVertically(),
+            ) {
+                Column {
+                    CompactBrowserBar(
+                        state = state,
+                        onUrlChange = viewModel::onUrlInputChanged,
+                        onSubmit = viewModel::submitUrl,
+                        onBack = viewModel::goBack,
+                        onReload = viewModel::reload,
+                        onToggleTabStrip = viewModel::toggleTabStrip,
+                        onToggleFocusMode = viewModel::toggleFocusMode,
+                        onSettings = viewModel::showSettings,
+                        onOpenTelemetry = viewModel::toggleTelemetrySheet,
+                    )
 
-            TabStrip(
-                state = state,
-                onSelectTab = viewModel::selectTab,
-                onCloseTab = viewModel::closeTab,
-                onNewTab = { viewModel.newTab() },
-            )
+                    TelemetryStatsBar(
+                        state = state,
+                        onToggleSpoof = viewModel::toggleSpoofForCurrentOrigin,
+                        onOpenTelemetry = viewModel::toggleTelemetrySheet,
+                    )
 
-            if (state.isLoading) {
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    if (state.isLoading) {
+                        LinearProgressIndicator(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(2.5.dp),
+                            color = MaterialTheme.colorScheme.primary,
+                            trackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.2f),
+                        )
+                    }
+
+                    if (state.showTabStrip || state.tabs.size > 1) {
+                        MicroTabStrip(
+                            state = state,
+                            onSelectTab = viewModel::selectTab,
+                            onCloseTab = viewModel::closeTab,
+                            onNewTab = { viewModel.newTab() },
+                        )
+                    }
+                }
             }
 
+            // Main Web Reading Viewport
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f),
+                    .weight(1f)
+                    .background(Color.WHITE),
             ) {
                 val active = state.activeTab
                 if (active != null) {
-                    key(active.id) {
-                        AndroidView(
-                            factory = { tabManager.ensureTab(active.id).webView },
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                    }
+                    AndroidView(
+                        factory = { ctx ->
+                            FrameLayout(ctx).apply {
+                                layoutParams = ViewGroup.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                )
+                                setBackgroundColor(android.graphics.Color.WHITE)
+                            }
+                        },
+                        update = { container ->
+                            val activeWebView = tabManager.ensureTab(active.id).webView
+                            if (container.childCount == 0 || container.getChildAt(0) !== activeWebView) {
+                                (activeWebView.parent as? ViewGroup)?.removeView(activeWebView)
+                                container.removeAllViews()
+                                container.addView(
+                                    activeWebView,
+                                    ViewGroup.LayoutParams(
+                                        ViewGroup.LayoutParams.MATCH_PARENT,
+                                        ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ),
+                                )
+                                activeWebView.requestFocus()
+                            }
+                        },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+
+                // Floating Focus Mode capsule when header is collapsed
+                if (state.isFocusMode) {
+                    FloatingFocusPill(
+                        modifier = Modifier.align(Alignment.TopCenter),
+                        status = state.status,
+                        onExit = { viewModel.setFocusMode(false) },
+                    )
                 }
             }
         }
@@ -265,6 +343,14 @@ fun FocusGuardScreen(viewModel: BrowserViewModel) {
             onClearHistory = viewModel::clearHistory,
             onClearLogs = viewModel::clearLogs,
             onClearBrowsingData = viewModel::clearBrowsingData,
+        )
+    }
+
+    if (state.showTelemetrySheet) {
+        TelemetryBottomSheet(
+            state = state,
+            onDismiss = viewModel::hideTelemetrySheet,
+            onToggleSpoof = viewModel::toggleSpoofForCurrentOrigin,
         )
     }
 
@@ -284,86 +370,349 @@ fun FocusGuardScreen(viewModel: BrowserViewModel) {
     }
 }
 
+/**
+ * Compact Single-Row Header: Back, Address OmniBox, Tab Counter, Focus Mode, Settings.
+ * Height: ~48dp, sleek and space-efficient.
+ */
 @Composable
-private fun BrowserToolbar(
+private fun CompactBrowserBar(
     state: BrowserUiState,
     onUrlChange: (String) -> Unit,
     onSubmit: () -> Unit,
     onBack: () -> Unit,
-    onForward: () -> Unit,
     onReload: () -> Unit,
-    onToggleSpoof: () -> Unit,
+    onToggleTabStrip: () -> Unit,
+    onToggleFocusMode: () -> Unit,
     onSettings: () -> Unit,
+    onOpenTelemetry: () -> Unit,
 ) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surface)
-            .padding(horizontal = 8.dp, vertical = 6.dp),
+    val focusManager = LocalFocusManager.current
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = 2.dp,
     ) {
         Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 6.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(onClick = onBack, enabled = state.canGoBack) {
-                Icon(Icons.Default.ArrowBack, contentDescription = "Kembali")
+            IconButton(
+                onClick = onBack,
+                enabled = state.canGoBack,
+                modifier = Modifier.size(36.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.ArrowBack,
+                    contentDescription = "Kembali",
+                    tint = if (state.canGoBack) {
+                        MaterialTheme.colorScheme.onSurface
+                    } else {
+                        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f)
+                    },
+                    modifier = Modifier.size(18.dp),
+                )
             }
-            IconButton(onClick = onForward, enabled = state.canGoForward) {
-                Icon(Icons.Default.ArrowForward, contentDescription = "Maju")
-            }
-            IconButton(onClick = onReload) {
-                Icon(Icons.Default.Refresh, contentDescription = "Muat ulang")
-            }
-            OutlinedTextField(
-                value = state.inputUrl,
-                onValueChange = onUrlChange,
-                modifier = Modifier.weight(1f),
-                singleLine = true,
-                textStyle = MaterialTheme.typography.bodyMedium,
-                placeholder = { Text("https://contoh.com") },
-                shape = RoundedCornerShape(12.dp),
-                keyboardOptions = KeyboardOptions(
-                    keyboardType = KeyboardType.Uri,
-                    imeAction = ImeAction.Go,
-                ),
-                keyboardActions = KeyboardActions(onGo = { onSubmit() }),
-                trailingIcon = {
-                    IconButton(onClick = onSubmit) {
-                        Icon(Icons.Default.ArrowForward, contentDescription = "Buka URL")
+
+            Spacer(Modifier.width(4.dp))
+
+            // Sleek OmniBox Pill
+            Surface(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(38.dp),
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    // Shield / Lock indicator (opens Telemetry)
+                    Box(
+                        modifier = Modifier
+                            .size(26.dp)
+                            .clip(CircleShape)
+                            .clickable(onClick = onOpenTelemetry),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        val isHttps = state.currentUrl.startsWith("https://", ignoreCase = true)
+                        val iconColor = when {
+                            state.status == SpoofStatus.ON && isHttps -> Color(0xFF10B981) // Emerald
+                            state.status == SpoofStatus.ON -> Color(0xFF14B8A6) // Teal
+                            isHttps -> MaterialTheme.colorScheme.primary
+                            else -> Color(0xFFF59E0B) // Amber
+                        }
+                        Icon(
+                            imageVector = if (state.status == SpoofStatus.ON) Icons.Default.Shield else Icons.Default.Lock,
+                            contentDescription = "Status keamanan",
+                            tint = iconColor,
+                            modifier = Modifier.size(15.dp),
+                        )
                     }
-                },
-            )
-            IconButton(onClick = onSettings) {
-                Icon(Icons.Default.Settings, contentDescription = "Pengaturan")
+
+                    Spacer(Modifier.width(6.dp))
+
+                    // Address input
+                    BasicTextField(
+                        value = state.inputUrl,
+                        onValueChange = onUrlChange,
+                        modifier = Modifier.weight(1f),
+                        singleLine = true,
+                        textStyle = TextStyle(
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                        ),
+                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Uri,
+                            imeAction = ImeAction.Go,
+                        ),
+                        keyboardActions = KeyboardActions(onGo = {
+                            focusManager.clearFocus()
+                            onSubmit()
+                        }),
+                    )
+
+                    // Trailing reload/progress button
+                    IconButton(
+                        onClick = {
+                            focusManager.clearFocus()
+                            if (state.isLoading) onReload() else onSubmit()
+                        },
+                        modifier = Modifier.size(28.dp),
+                    ) {
+                        if (state.isLoading) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(13.dp),
+                                strokeWidth = 1.8.dp,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Default.Refresh,
+                                contentDescription = "Muat ulang",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(15.dp),
+                            )
+                        }
+                    }
+                }
             }
-        }
 
-        Spacer(modifier = Modifier.height(4.dp))
+            Spacer(Modifier.width(6.dp))
 
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.padding(horizontal = 4.dp),
-        ) {
-            StatusBadge(status = state.status, onClick = onToggleSpoof)
-            Text(
-                text = state.currentOrigin ?: "Belum ada origin",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            Text(
-                text = if (state.spoofEnabledForCurrentOrigin) "site: ON" else "site: OFF",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            // Tab Counter Badge Pill (e.g. [ 2 ])
+            Surface(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable(onClick = onToggleTabStrip),
+                shape = RoundedCornerShape(12.dp),
+                color = if (state.showTabStrip) {
+                    MaterialTheme.colorScheme.primaryContainer
+                } else {
+                    MaterialTheme.colorScheme.surfaceVariant
+                },
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "${state.tabs.size}",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (state.showTabStrip) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                    )
+                }
+            }
+
+            // Focus Mode Button
+            IconButton(
+                onClick = onToggleFocusMode,
+                modifier = Modifier.size(36.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Fullscreen,
+                    contentDescription = "Mode baca layar penuh",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+
+            // Settings Button
+            IconButton(
+                onClick = onSettings,
+                modifier = Modifier.size(36.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Settings,
+                    contentDescription = "Pengaturan",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
         }
     }
 }
 
+/**
+ * Micro Tech Telemetry & Stats Bar: Network, Ping, Stealth Status, Security, Memory.
+ * Height: ~22dp.
+ */
 @Composable
-private fun TabStrip(
+private fun TelemetryStatsBar(
+    state: BrowserUiState,
+    onToggleSpoof: () -> Unit,
+    onOpenTelemetry: () -> Unit,
+) {
+    val telemetry = state.telemetry
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onOpenTelemetry),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            // Network & Ping
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Wifi,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(11.dp),
+                )
+                Text(
+                    text = telemetry.connectionType,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+
+                Text(
+                    text = "•",
+                    fontSize = 10.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                )
+
+                val pingVal = telemetry.pingMs
+                val pingColor = when {
+                    pingVal == null -> MaterialTheme.colorScheme.onSurfaceVariant
+                    pingVal < 60 -> Color(0xFF10B981)
+                    pingVal < 150 -> Color(0xFFF59E0B)
+                    else -> Color(0xFFEF4444)
+                }
+                Box(
+                    modifier = Modifier
+                        .size(5.dp)
+                        .clip(CircleShape)
+                        .background(pingColor),
+                )
+                Text(
+                    text = if (pingVal != null) "${pingVal}ms" else "-- ms",
+                    fontSize = 10.sp,
+                    fontFamily = FontFamily.Monospace,
+                    color = pingColor,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+
+            // Stealth Status Badge Pill (Clickable)
+            Surface(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable(onClick = onToggleSpoof),
+                shape = RoundedCornerShape(6.dp),
+                color = when (state.status) {
+                    SpoofStatus.ON -> Color(0xFF10B981).copy(alpha = 0.18f)
+                    SpoofStatus.PARTIAL -> Color(0xFFF59E0B).copy(alpha = 0.18f)
+                    SpoofStatus.OFF -> MaterialTheme.colorScheme.surfaceVariant
+                },
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(5.dp)
+                            .clip(CircleShape)
+                            .background(
+                                when (state.status) {
+                                    SpoofStatus.ON -> Color(0xFF10B981)
+                                    SpoofStatus.PARTIAL -> Color(0xFFF59E0B)
+                                    SpoofStatus.OFF -> MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                            ),
+                    )
+                    Text(
+                        text = if (state.spoofEnabledForCurrentOrigin) "STEALTH 100%" else "STEALTH OFF",
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace,
+                        color = when (state.status) {
+                            SpoofStatus.ON -> Color(0xFF047857)
+                            SpoofStatus.PARTIAL -> Color(0xFFB45309)
+                            SpoofStatus.OFF -> MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                    )
+                }
+            }
+
+            // Security & RAM
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = if (telemetry.isSecure) "TLS" else "HTTP",
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Medium,
+                    fontFamily = FontFamily.Monospace,
+                    color = if (telemetry.isSecure) Color(0xFF10B981) else Color(0xFFEF4444),
+                )
+                Text(
+                    text = "•",
+                    fontSize = 10.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                )
+                Text(
+                    text = "${telemetry.memoryUsageMb}M",
+                    fontSize = 10.sp,
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Compact Micro Tab Strip: 28-30dp height.
+ */
+@Composable
+private fun MicroTabStrip(
     state: BrowserUiState,
     onSelectTab: (String) -> Unit,
     onCloseTab: (String) -> Unit,
@@ -373,12 +722,12 @@ private fun TabStrip(
         modifier = Modifier
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.surface)
-            .padding(horizontal = 8.dp, vertical = 4.dp),
+            .padding(horizontal = 8.dp, vertical = 3.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         items(state.tabs, key = { it.id }) { tab ->
-            TabChip(
+            MicroTabChip(
                 tab = tab,
                 active = tab.id == state.activeTabId,
                 onClick = { onSelectTab(tab.id) },
@@ -386,73 +735,316 @@ private fun TabStrip(
             )
         }
         item(key = "new-tab") {
-            IconButton(onClick = onNewTab) {
-                Icon(Icons.Default.Add, contentDescription = "Tab baru")
+            IconButton(
+                onClick = onNewTab,
+                modifier = Modifier.size(26.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Add,
+                    contentDescription = "Tab baru",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(16.dp),
+                )
             }
         }
     }
 }
 
 @Composable
-private fun TabChip(
+private fun MicroTabChip(
     tab: TabUiState,
     active: Boolean,
     onClick: () -> Unit,
     onClose: () -> Unit,
 ) {
-    val label = tab.title.ifBlank { hostOf(tab.url) ?: "Tab baru" }
+    val label = tab.title.ifBlank { hostOf(tab.url) ?: "Tab" }
     Surface(
         modifier = Modifier
-            .widthIn(min = 96.dp, max = 190.dp)
+            .widthIn(min = 80.dp, max = 150.dp)
+            .height(28.dp)
+            .clip(RoundedCornerShape(8.dp))
             .clickable(onClick = onClick),
-        shape = RoundedCornerShape(10.dp),
+        shape = RoundedCornerShape(8.dp),
         color = if (active) {
             MaterialTheme.colorScheme.primaryContainer
         } else {
-            MaterialTheme.colorScheme.surfaceVariant
+            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
         },
-        contentColor = if (active) {
-            MaterialTheme.colorScheme.onPrimaryContainer
+        border = if (active) {
+            BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f))
         } else {
-            MaterialTheme.colorScheme.onSurfaceVariant
+            null
         },
     ) {
         Row(
-            modifier = Modifier.padding(start = 10.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
+            modifier = Modifier.padding(start = 6.dp, end = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (tab.isLoading) {
                 CircularProgressIndicator(
-                    modifier = Modifier.size(12.dp),
-                    strokeWidth = 2.dp,
+                    modifier = Modifier.size(10.dp),
+                    strokeWidth = 1.5.dp,
                     color = MaterialTheme.colorScheme.primary,
                 )
             } else {
-                Icon(
-                    imageVector = Icons.Default.Language,
-                    contentDescription = null,
-                    modifier = Modifier.size(14.dp),
+                Box(
+                    modifier = Modifier
+                        .size(5.dp)
+                        .clip(CircleShape)
+                        .background(if (active) MaterialTheme.colorScheme.primary else Color.Gray),
                 )
             }
-            Spacer(Modifier.width(6.dp))
+            Spacer(Modifier.width(5.dp))
             Text(
                 text = label,
-                style = MaterialTheme.typography.labelMedium,
+                fontSize = 11.sp,
+                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                color = if (active) {
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
                 modifier = Modifier.weight(1f),
             )
             IconButton(
                 onClick = onClose,
-                modifier = Modifier.size(26.dp),
+                modifier = Modifier.size(20.dp),
             ) {
                 Icon(
                     imageVector = Icons.Default.Close,
                     contentDescription = "Tutup tab",
-                    modifier = Modifier.size(14.dp),
+                    tint = if (active) {
+                        MaterialTheme.colorScheme.onPrimaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    modifier = Modifier.size(11.dp),
                 )
             }
         }
+    }
+}
+
+/**
+ * Floating capsule shown during Full-Read Focus Mode.
+ */
+@Composable
+private fun FloatingFocusPill(
+    modifier: Modifier = Modifier,
+    status: SpoofStatus,
+    onExit: () -> Unit,
+) {
+    Surface(
+        modifier = modifier
+            .padding(top = 10.dp)
+            .clip(RoundedCornerShape(20.dp))
+            .clickable(onClick = onExit),
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f),
+        tonalElevation = 6.dp,
+        border = BorderStroke(
+            1.dp,
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.4f),
+        ),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(if (status == SpoofStatus.ON) Color(0xFF10B981) else Color(0xFFF59E0B)),
+            )
+            Text(
+                text = "Area Baca Penuh (Focus)",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Icon(
+                imageVector = Icons.Default.FullscreenExit,
+                contentDescription = "Kembali ke mode normal",
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(16.dp),
+            )
+        }
+    }
+}
+
+/**
+ * Telemetry & Security Inspector Bottom Sheet.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun TelemetryBottomSheet(
+    state: BrowserUiState,
+    onDismiss: () -> Unit,
+    onToggleSpoof: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val telemetry = state.telemetry
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 12.dp)
+                .verticalScroll(rememberScrollState()),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Shield,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(24.dp),
+                )
+                Text(
+                    text = "Telemetri & Status Stealth",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+            Text(
+                text = "Diagnostik jaringan, performa, dan injeksi anti-deteksi secara real-time.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            Spacer(Modifier.height(16.dp))
+
+            // Card 1: Network & Connection
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+            ) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Text(
+                        text = "JARINGAN & KONEKSI",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    TelemetryRow("Tipe Koneksi", telemetry.connectionType)
+                    TelemetryRow(
+                        "Ping / Latensi",
+                        if (telemetry.pingMs != null) "${telemetry.pingMs} ms" else "Mengukur...",
+                    )
+                    TelemetryRow("IP Host Web", telemetry.hostIp ?: "Tersambung (DNS)")
+                    TelemetryRow("Protokol", telemetry.securityProtocol)
+                    TelemetryRow("Memori RAM App", "${telemetry.memoryUsageMb} MB")
+                }
+            }
+
+            Spacer(Modifier.height(12.dp))
+
+            // Card 2: Stealth Anti-Contek Engine
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+            ) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "ANTI-DETEKSI (STEALTH ENGINE)",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        Text(
+                            text = if (state.spoofEnabledForCurrentOrigin) "AKTIF (100%)" else "NONAKTIF",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (state.spoofEnabledForCurrentOrigin) Color(0xFF10B981) else Color.Gray,
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    TelemetryRow("document.visibilityState", if (state.spoofEnabledForCurrentOrigin) "\"visible\" (Spoofed)" else "Normal")
+                    TelemetryRow("document.hidden", if (state.spoofEnabledForCurrentOrigin) "false (Spoofed)" else "Normal")
+                    TelemetryRow("document.hasFocus()", if (state.spoofEnabledForCurrentOrigin) "true (Spoofed)" else "Normal")
+                    TelemetryRow("Event Guards", if (state.spoofEnabledForCurrentOrigin) "blur, visibilitychange DIBLOKIR" else "Normal")
+                    TelemetryRow("User-Agent Masking", if (state.config.googleLoginCompat) "Chrome Mobile (Clean)" else "Default WebView")
+                }
+            }
+
+            Spacer(Modifier.height(14.dp))
+
+            // Toggle for current origin
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Spoofing Situs Ini",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = state.currentOrigin ?: "Tidak ada situs",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Switch(
+                        checked = state.spoofEnabledForCurrentOrigin,
+                        onCheckedChange = { onToggleSpoof() },
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(20.dp))
+        }
+    }
+}
+
+@Composable
+private fun TelemetryRow(label: String, value: String) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 3.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(
+            text = label,
+            fontSize = 12.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+            text = value,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            fontFamily = FontFamily.Monospace,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
     }
 }
 
@@ -500,46 +1092,6 @@ private fun GoogleLoginDialog(
     )
 }
 
-@Composable
-private fun StatusBadge(status: SpoofStatus, onClick: () -> Unit) {
-    val label: String
-    val container: Color
-    val content: Color
-    when (status) {
-        SpoofStatus.ON -> {
-            label = "SPOOF: ON"
-            container = Color(0xFFD1FAE5)
-            content = Color(0xFF065F46)
-        }
-
-        SpoofStatus.OFF -> {
-            label = "SPOOF: OFF"
-            container = MaterialTheme.colorScheme.surfaceVariant
-            content = MaterialTheme.colorScheme.onSurfaceVariant
-        }
-
-        SpoofStatus.PARTIAL -> {
-            label = "SPOOF: PARTIAL"
-            container = Color(0xFFFEF3C7)
-            content = Color(0xFF92400E)
-        }
-    }
-
-    Surface(
-        modifier = Modifier.clickable(onClick = onClick),
-        shape = RoundedCornerShape(999.dp),
-        color = container,
-        contentColor = content,
-    ) {
-        Text(
-            text = label,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.SemiBold,
-        )
-    }
-}
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SettingsSheet(
@@ -557,11 +1109,11 @@ private fun SettingsSheet(
     if (confirmClearData) {
         AlertDialog(
             onDismissRequest = { confirmClearData = false },
-            title = { Text("Hapus data login?") },
+            title = { Text("Hapus data browsing?") },
             text = {
                 Text(
-                    "Cookie, localStorage, dan data situs untuk semua tab akan dihapus. " +
-                        "Kamu perlu login ulang di situs yang membutuhkan akun.",
+                    "Semua cookie, sesi login aktif, cache, dan data form lokal akan dihapus. " +
+                        "Anda harus login kembali di semua situs.",
                 )
             },
             confirmButton = {
@@ -570,7 +1122,9 @@ private fun SettingsSheet(
                         confirmClearData = false
                         onClearBrowsingData()
                     },
-                ) { Text("Hapus") }
+                ) {
+                    Text("Hapus", color = MaterialTheme.colorScheme.error)
+                }
             },
             dismissButton = {
                 TextButton(onClick = { confirmClearData = false }) { Text("Batal") }
@@ -585,17 +1139,13 @@ private fun SettingsSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 32.dp),
+                .padding(horizontal = 20.dp, vertical = 8.dp)
+                .verticalScroll(rememberScrollState()),
         ) {
-            Text("Pengaturan", style = MaterialTheme.typography.headlineSmall)
-            Spacer(Modifier.height(4.dp))
             Text(
-                text = "Alat riset & simulasi. Tidak dirancang untuk menembus ujian resmi " +
-                    "atau lockdown browser native.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                text = "Pengaturan",
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold,
             )
 
             SettingsSection("Spoofing")

@@ -17,4 +17,5 @@ sealed interface BrowserEvent {
     data class GoogleLoginDetected(val tabId: String, val url: String) : BrowserEvent
     data class Log(val message: String) : BrowserEvent
     data class Error(val tabId: String, val message: String) : BrowserEvent
+    data class RenderProcessTerminated(val tabId: String) : BrowserEvent
 }

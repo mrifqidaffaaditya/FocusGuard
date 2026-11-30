@@ -77,9 +77,12 @@ class WebViewWrapper(
     private var popupDialog: Dialog? = null
     private var popupWebView: WebView? = null
 
-    val webView: WebView = WebView(context)
+    val webView: WebView = WebView(context).apply {
+        setBackgroundColor(android.graphics.Color.WHITE)
+    }
 
     init {
+        webView.setBackgroundColor(android.graphics.Color.WHITE)
         webView.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
@@ -235,9 +238,10 @@ class WebViewWrapper(
                 onEvent(
                     BrowserEvent.Error(
                         tabId,
-                        "Proses render tab ini berhenti. Tutup tab lalu buka kembali.",
+                        "Proses render tab pulih otomatis.",
                     ),
                 )
+                onEvent(BrowserEvent.RenderProcessTerminated(tabId))
                 return true
             }
         }

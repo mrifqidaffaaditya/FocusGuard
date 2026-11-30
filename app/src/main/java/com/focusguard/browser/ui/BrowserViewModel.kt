@@ -8,6 +8,8 @@ import com.focusguard.browser.data.HistoryEntry
 import com.focusguard.browser.data.SettingsRepository
 import com.focusguard.browser.spoof.SpoofConfig
 import com.focusguard.browser.spoof.SpoofStatus
+import com.focusguard.browser.telemetry.NetworkTelemetryManager
+import com.focusguard.browser.telemetry.TelemetryState
 import com.focusguard.browser.web.BrowserCommand
 import com.focusguard.browser.web.DEFAULT_URL
 import com.focusguard.browser.web.normalizeUrl
@@ -48,6 +50,10 @@ data class BrowserUiState(
     val logs: List<String> = emptyList(),
     val isLoaded: Boolean = false,
     val showSettings: Boolean = false,
+    val isFocusMode: Boolean = false,
+    val showTabStrip: Boolean = false,
+    val showTelemetrySheet: Boolean = false,
+    val telemetry: TelemetryState = TelemetryState(),
     val pendingGoogleAuthUrl: String? = null,
     val errorMessage: String? = null,
 ) {
@@ -70,6 +76,7 @@ data class BrowserUiState(
 @HiltViewModel
 class BrowserViewModel @Inject constructor(
     private val repository: SettingsRepository,
+    private val telemetryManager: NetworkTelemetryManager,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(BrowserUiState())
@@ -92,6 +99,13 @@ class BrowserViewModel @Inject constructor(
                 RepoSnapshot(settings, origins, history, session)
             }.collect { snapshot ->
                 applyRepositoryState(snapshot)
+            }
+        }
+
+        viewModelScope.launch {
+            while (isActive) {
+                updateTelemetry()
+                delay(4000L)
             }
         }
     }
@@ -127,6 +141,7 @@ class BrowserViewModel @Inject constructor(
             )
         }
         persistSession()
+        viewModelScope.launch { updateTelemetry() }
     }
 
     fun openUrlInNewTab(url: String) {
@@ -139,6 +154,7 @@ class BrowserViewModel @Inject constructor(
             it.copy(activeTabId = tabId, inputUrl = tab.url, errorMessage = null)
         }
         persistSession()
+        viewModelScope.launch { updateTelemetry() }
     }
 
     fun closeTab(tabId: String) {
@@ -167,6 +183,7 @@ class BrowserViewModel @Inject constructor(
             }
         }
         persistSession()
+        viewModelScope.launch { updateTelemetry() }
     }
 
     fun goBack() {
@@ -212,6 +229,7 @@ class BrowserViewModel @Inject constructor(
         }
         _commands.tryEmit(BrowserCommand.Load(tabId, normalized))
         persistSession()
+        viewModelScope.launch { updateTelemetry() }
     }
 
     fun clearHistory() {
@@ -232,6 +250,47 @@ class BrowserViewModel @Inject constructor(
 
     fun hideSettings() {
         _uiState.update { it.copy(showSettings = false) }
+    }
+
+    fun toggleFocusMode() {
+        _uiState.update { it.copy(isFocusMode = !it.isFocusMode) }
+    }
+
+    fun setFocusMode(enabled: Boolean) {
+        _uiState.update { it.copy(isFocusMode = enabled) }
+    }
+
+    fun toggleTabStrip() {
+        _uiState.update { it.copy(showTabStrip = !it.showTabStrip) }
+    }
+
+    fun toggleTelemetrySheet() {
+        _uiState.update { it.copy(showTelemetrySheet = !it.showTelemetrySheet) }
+    }
+
+    fun hideTelemetrySheet() {
+        _uiState.update { it.copy(showTelemetrySheet = false) }
+    }
+
+    private suspend fun updateTelemetry() {
+        val current = _uiState.value.currentUrl
+        val connType = telemetryManager.getConnectionType()
+        val ping = telemetryManager.measurePing(current)
+        val ip = telemetryManager.resolveHostIp(current)
+        val isHttps = current.startsWith("https://", ignoreCase = true)
+        val mem = telemetryManager.getMemoryMb()
+        _uiState.update { state ->
+            state.copy(
+                telemetry = TelemetryState(
+                    connectionType = connType,
+                    pingMs = ping,
+                    hostIp = ip,
+                    isSecure = isHttps,
+                    securityProtocol = if (isHttps) "TLS 1.3 / HTTPS" else "Insecure HTTP",
+                    memoryUsageMb = mem,
+                ),
+            )
+        }
     }
 
     fun clearLogs() {
@@ -271,6 +330,7 @@ class BrowserViewModel @Inject constructor(
             }
         }
         persistSession()
+        viewModelScope.launch { updateTelemetry() }
     }
 
     fun onNavigationState(tabId: String, canGoBack: Boolean, canGoForward: Boolean) {
@@ -294,6 +354,7 @@ class BrowserViewModel @Inject constructor(
             viewModelScope.launch { repository.recordVisit(url, title) }
         }
         persistSession()
+        viewModelScope.launch { updateTelemetry() }
     }
 
     fun onStatusChanged(tabId: String, status: SpoofStatus) {

@@ -4,6 +4,7 @@
     <!-- FocusGuard only needs network access. No storage, location, camera or
          microphone permissions are requested. -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
     <application
         android:name=".FocusGuardApplication"
