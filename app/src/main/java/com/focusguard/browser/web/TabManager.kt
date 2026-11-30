@@ -1,6 +1,7 @@
 package com.focusguard.browser.web
 
 import android.content.Context
+import android.view.ViewGroup
 import com.focusguard.browser.spoof.SpoofConfig
 
 /**
@@ -126,7 +127,10 @@ class TabManager(
     }
 
     fun destroy() {
-        wrappers.values.forEach { it.destroy() }
+        wrappers.values.forEach { wrapper ->
+            (wrapper.webView.parent as? ViewGroup)?.removeView(wrapper.webView)
+            wrapper.destroy()
+        }
         wrappers.clear()
         loadedTabs.clear()
         activeTabId = null
