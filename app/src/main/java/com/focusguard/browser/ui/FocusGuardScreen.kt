@@ -1,6 +1,13 @@
 package com.focusguard.browser.ui
 
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.webkit.CookieManager
+import android.webkit.WebStorage
+import android.webkit.WebViewDatabase
 import androidx.activity.compose.BackHandler
+import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -14,18 +21,26 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowForward
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -46,6 +61,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -70,7 +86,8 @@ import com.focusguard.browser.data.HistoryEntry
 import com.focusguard.browser.spoof.SpoofStatus
 import com.focusguard.browser.web.BrowserCommand
 import com.focusguard.browser.web.BrowserEvent
-import com.focusguard.browser.web.WebViewWrapper
+import com.focusguard.browser.web.TabManager
+import com.focusguard.browser.web.hostOf
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -83,69 +100,96 @@ fun FocusGuardScreen(viewModel: BrowserViewModel) {
     val onEvent: (BrowserEvent) -> Unit = remember(viewModel) {
         { event ->
             when (event) {
-                is BrowserEvent.UrlChanged -> viewModel.onUrlChanged(event.url)
+                is BrowserEvent.UrlChanged -> viewModel.onUrlChanged(event.tabId, event.url)
+                is BrowserEvent.TitleChanged ->
+                    viewModel.onTitleChanged(event.tabId, event.title)
                 is BrowserEvent.NavigationState ->
-                    viewModel.onNavigationState(event.canGoBack, event.canGoForward)
-                is BrowserEvent.Loading -> viewModel.onLoading(event.isLoading)
-                is BrowserEvent.PageFinished -> viewModel.onPageFinished(event.url, event.title)
-                is BrowserEvent.StatusChanged -> viewModel.onStatusChanged(event.status)
+                    viewModel.onNavigationState(
+                        event.tabId,
+                        event.canGoBack,
+                        event.canGoForward,
+                    )
+                is BrowserEvent.Loading -> viewModel.onLoading(event.tabId, event.isLoading)
+                is BrowserEvent.PageFinished ->
+                    viewModel.onPageFinished(event.tabId, event.url, event.title)
+                is BrowserEvent.StatusChanged ->
+                    viewModel.onStatusChanged(event.tabId, event.status)
+                is BrowserEvent.GoogleLoginDetected ->
+                    viewModel.onGoogleLoginDetected(event.url)
                 is BrowserEvent.Log -> viewModel.onLog(event.message)
-                is BrowserEvent.Error -> viewModel.onError(event.message)
+                is BrowserEvent.Error -> viewModel.onError(event.tabId, event.message)
             }
         }
     }
 
-    val wrapper = remember(context, onEvent) {
-        WebViewWrapper(
+    val tabManager = remember(context) {
+        TabManager(
             context = context,
-            initialConfig = state.config,
-            initialHttpsOnly = state.settings.httpsOnly,
-            initialUaSpoof = state.settings.uaSpoof,
             onEvent = onEvent,
+            onNewTabRequested = { url -> viewModel.openUrlInNewTab(url) },
         )
     }
 
-    DisposableEffect(lifecycleOwner, wrapper) {
+    DisposableEffect(lifecycleOwner, tabManager) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_RESUME -> wrapper.onResume()
-                Lifecycle.Event.ON_PAUSE -> wrapper.onPause()
+                Lifecycle.Event.ON_RESUME -> tabManager.onResume()
+                Lifecycle.Event.ON_PAUSE -> tabManager.onPause()
                 else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            wrapper.destroy()
+            tabManager.destroy()
         }
     }
 
-    LaunchedEffect(wrapper) {
+    LaunchedEffect(tabManager) {
         viewModel.commands.collect { command ->
             when (command) {
-                is BrowserCommand.Load -> wrapper.loadUrl(command.url)
-                BrowserCommand.Back -> wrapper.goBack()
-                BrowserCommand.Forward -> wrapper.goForward()
-                BrowserCommand.Reload -> wrapper.reload()
-                is BrowserCommand.SetSpoofEnabled -> wrapper.setSpoofEnabled(command.enabled)
+                is BrowserCommand.Load -> tabManager.load(command.tabId, command.url)
+                is BrowserCommand.Back -> tabManager.goBack(command.tabId)
+                is BrowserCommand.Forward -> tabManager.goForward(command.tabId)
+                is BrowserCommand.Reload -> tabManager.reload(command.tabId)
+                is BrowserCommand.SetSpoofEnabled ->
+                    tabManager.setSpoofEnabled(command.tabId, command.enabled)
+                BrowserCommand.ClearBrowsingData -> {
+                    clearBrowsingData(context) {
+                        viewModel.uiState.value.activeTab?.let {
+                            tabManager.reload(it.id)
+                        }
+                    }
+                }
             }
         }
     }
 
-    LaunchedEffect(state.config, state.settings.httpsOnly, state.settings.uaSpoof, wrapper) {
-        wrapper.applyConfig(
-            newConfig = state.config,
-            newHttpsOnly = state.settings.httpsOnly,
-            newUaSpoof = state.settings.uaSpoof,
-        )
+    // Keep one WebView per tab alive, drop wrappers for closed tabs, and make
+    // sure the active tab exists before it is activated.
+    LaunchedEffect(state.tabs.map { it.id }, state.activeTabId) {
+        val ids = state.tabs.map { it.id }.toSet()
+        tabManager.closeTabs(ids)
+        state.tabs.forEach { tabManager.ensureTab(it.id) }
+        val active = state.tabs.firstOrNull { it.id == state.activeTabId }
+            ?: state.tabs.firstOrNull()
+        if (active != null) {
+            tabManager.activate(active.id, active.url)
+        }
     }
 
-    var initialLoadDone by remember { mutableStateOf(false) }
-    LaunchedEffect(state.isLoaded) {
-        if (state.isLoaded && !initialLoadDone) {
-            initialLoadDone = true
-            wrapper.loadUrl(state.settings.lastUrl)
-        }
+    LaunchedEffect(
+        state.config,
+        state.settings.httpsOnly,
+        state.settings.uaSpoof,
+        state.settings.thirdPartyCookies,
+    ) {
+        tabManager.updateDefaults(
+            config = state.config,
+            httpsOnly = state.settings.httpsOnly,
+            uaSpoof = state.settings.uaSpoof,
+            thirdPartyCookies = state.settings.thirdPartyCookies,
+        )
     }
 
     LaunchedEffect(state.errorMessage) {
@@ -183,6 +227,13 @@ fun FocusGuardScreen(viewModel: BrowserViewModel) {
                 onSettings = viewModel::showSettings,
             )
 
+            TabStrip(
+                state = state,
+                onSelectTab = viewModel::selectTab,
+                onCloseTab = viewModel::closeTab,
+                onNewTab = { viewModel.newTab() },
+            )
+
             if (state.isLoading) {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             }
@@ -192,10 +243,15 @@ fun FocusGuardScreen(viewModel: BrowserViewModel) {
                     .fillMaxWidth()
                     .weight(1f),
             ) {
-                AndroidView(
-                    factory = { wrapper.webView },
-                    modifier = Modifier.fillMaxSize(),
-                )
+                val active = state.activeTab
+                if (active != null) {
+                    key(active.id) {
+                        AndroidView(
+                            factory = { tabManager.ensureTab(active.id).webView },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                }
             }
         }
     }
@@ -208,6 +264,17 @@ fun FocusGuardScreen(viewModel: BrowserViewModel) {
             onOpenHistory = viewModel::openHistory,
             onClearHistory = viewModel::clearHistory,
             onClearLogs = viewModel::clearLogs,
+            onClearBrowsingData = viewModel::clearBrowsingData,
+        )
+    }
+
+    state.pendingGoogleAuthUrl?.let { url ->
+        GoogleLoginDialog(
+            onDismiss = viewModel::dismissGoogleAuth,
+            onOpenBrowser = {
+                openCustomTab(context, url)
+                viewModel.dismissGoogleAuth()
+            },
         )
     }
 }
@@ -291,6 +358,124 @@ private fun BrowserToolbar(
 }
 
 @Composable
+private fun TabStrip(
+    state: BrowserUiState,
+    onSelectTab: (String) -> Unit,
+    onCloseTab: (String) -> Unit,
+    onNewTab: () -> Unit,
+) {
+    LazyRow(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surface)
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        items(state.tabs, key = { it.id }) { tab ->
+            TabChip(
+                tab = tab,
+                active = tab.id == state.activeTabId,
+                onClick = { onSelectTab(tab.id) },
+                onClose = { onCloseTab(tab.id) },
+            )
+        }
+        item(key = "new-tab") {
+            IconButton(onClick = onNewTab) {
+                Icon(Icons.Default.Add, contentDescription = "Tab baru")
+            }
+        }
+    }
+}
+
+@Composable
+private fun TabChip(
+    tab: TabUiState,
+    active: Boolean,
+    onClick: () -> Unit,
+    onClose: () -> Unit,
+) {
+    val label = tab.title.ifBlank { hostOf(tab.url) ?: "Tab baru" }
+    Surface(
+        modifier = Modifier
+            .widthIn(min = 96.dp, max = 190.dp)
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(10.dp),
+        color = if (active) {
+            MaterialTheme.colorScheme.primaryContainer
+        } else {
+            MaterialTheme.colorScheme.surfaceVariant
+        },
+        contentColor = if (active) {
+            MaterialTheme.colorScheme.onPrimaryContainer
+        } else {
+            MaterialTheme.colorScheme.onSurfaceVariant
+        },
+    ) {
+        Row(
+            modifier = Modifier.padding(start = 10.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (tab.isLoading) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(12.dp),
+                    strokeWidth = 2.dp,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Default.Language,
+                    contentDescription = null,
+                    modifier = Modifier.size(14.dp),
+                )
+            }
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            IconButton(
+                onClick = onClose,
+                modifier = Modifier.size(26.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = "Tutup tab",
+                    modifier = Modifier.size(14.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun GoogleLoginDialog(
+    onDismiss: () -> Unit,
+    onOpenBrowser: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Login Google") },
+        text = {
+            Text(
+                "Google memblokir login di dalam WebView. Supaya aman, halaman login " +
+                    "dibuka di browser resmi (Chrome Custom Tabs). Setelah login di sana, " +
+                    "kembali ke FocusGuard untuk melanjutkan.",
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = onOpenBrowser) { Text("Buka browser") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Batal") }
+        },
+    )
+}
+
+@Composable
 private fun StatusBadge(status: SpoofStatus, onClick: () -> Unit) {
     val label: String
     val container: Color
@@ -339,8 +524,34 @@ private fun SettingsSheet(
     onOpenHistory: (String) -> Unit,
     onClearHistory: () -> Unit,
     onClearLogs: () -> Unit,
+    onClearBrowsingData: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var confirmClearData by remember { mutableStateOf(false) }
+
+    if (confirmClearData) {
+        AlertDialog(
+            onDismissRequest = { confirmClearData = false },
+            title = { Text("Hapus data login?") },
+            text = {
+                Text(
+                    "Cookie, localStorage, dan data situs untuk semua tab akan dihapus. " +
+                        "Kamu perlu login ulang di situs yang membutuhkan akun.",
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmClearData = false
+                        onClearBrowsingData()
+                    },
+                ) { Text("Hapus") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClearData = false }) { Text("Batal") }
+            },
+        )
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -384,6 +595,38 @@ private fun SettingsSheet(
                 onCheckedChange = { value -> onUpdateSettings { it.copy(blockWebRtc = value) } },
             )
 
+            SettingsSection("Sesi & login")
+            SettingSwitch(
+                title = "Cookie pihak ketiga",
+                description = "Diperlukan banyak situs login. Matikan untuk privasi lebih ketat.",
+                checked = state.settings.thirdPartyCookies,
+                onCheckedChange = { value ->
+                    onUpdateSettings { it.copy(thirdPartyCookies = value) }
+                },
+            )
+            Text(
+                text = "Sesi login (cookie & localStorage) tersimpan otomatis dan dipulihkan " +
+                    "saat aplikasi dibuka lagi. Password akun tidak pernah disimpan.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = "Login Google: Google memblokir OAuth di WebView. FocusGuard akan " +
+                    "menawarkan membuka halaman login di Chrome Custom Tabs.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            TextButton(onClick = { confirmClearData = true }) {
+                Icon(
+                    Icons.Default.Delete,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                )
+                Spacer(Modifier.width(6.dp))
+                Text("Hapus data login & data situs")
+            }
+
             SettingsSection("Privasi")
             SettingSwitch(
                 title = "HTTPS-only",
@@ -410,7 +653,11 @@ private fun SettingsSheet(
                     HistoryRow(entry = entry, onClick = { onOpenHistory(entry.url) })
                 }
                 TextButton(onClick = onClearHistory) {
-                    Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Icon(
+                        Icons.Default.Delete,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
                     Spacer(Modifier.width(6.dp))
                     Text("Hapus riwayat")
                 }
@@ -515,5 +762,32 @@ private fun HistoryRow(entry: HistoryEntry, onClick: () -> Unit) {
                 overflow = TextOverflow.Ellipsis,
             )
         }
+    }
+}
+
+private fun openCustomTab(context: Context, url: String) {
+    val uri = Uri.parse(url)
+    val launched = runCatching {
+        CustomTabsIntent.Builder()
+            .setShowTitle(true)
+            .setUrlBarHidingEnabled(true)
+            .build()
+            .launchUrl(context, uri)
+    }.isSuccess
+    if (!launched) {
+        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, uri)) }
+    }
+}
+
+@Suppress("DEPRECATION")
+private fun clearBrowsingData(context: Context, onDone: () -> Unit) {
+    runCatching {
+        WebStorage.getInstance().deleteAllData()
+        WebViewDatabase.getInstance(context).clearHttpAuthUsernamePassword()
+        WebViewDatabase.getInstance(context).clearFormData()
+    }
+    CookieManager.getInstance().removeAllCookies {
+        runCatching { CookieManager.getInstance().flush() }
+        onDone()
     }
 }

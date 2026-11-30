@@ -3,6 +3,8 @@ package com.focusguard.browser.web
 import android.net.Uri
 import java.util.Locale
 
+const val DEFAULT_URL = "https://example.com"
+
 fun normalizeUrl(raw: String): String {
     val trimmed = raw.trim()
     if (trimmed.isEmpty()) return ""
@@ -26,4 +28,14 @@ fun originOf(url: String?): String? {
         val port = if (uri.port > 0) ":${uri.port}" else ""
         "$scheme://$host$port"
     }.getOrNull()
+}
+
+fun hostOf(url: String?): String? {
+    if (url.isNullOrBlank()) return null
+    return runCatching { Uri.parse(url).host?.lowercase(Locale.ROOT) }.getOrNull()
+}
+
+fun isGoogleAuthUrl(url: String?): Boolean {
+    val host = hostOf(url) ?: return false
+    return host == "accounts.google.com" || host.endsWith(".accounts.google.com")
 }

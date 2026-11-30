@@ -27,16 +27,19 @@ import org.json.JSONTokener
 import java.util.Locale
 
 /**
- * Owns the WebView, its security settings and the spoofing injection lifecycle.
+ * Owns one tab: its WebView, security settings and spoofing injection lifecycle.
  * All public methods must be called on the main thread.
  */
 @SuppressLint("SetJavaScriptEnabled")
 class WebViewWrapper(
     context: Context,
+    val tabId: String,
     initialConfig: SpoofConfig,
     initialHttpsOnly: Boolean,
     initialUaSpoof: Boolean,
+    initialThirdPartyCookies: Boolean,
     private val onEvent: (BrowserEvent) -> Unit,
+    private val onNewTabRequested: (String) -> Unit,
 ) {
     private val json = Json {
         encodeDefaults = true
@@ -50,8 +53,10 @@ class WebViewWrapper(
     private var config: SpoofConfig = initialConfig
     private var httpsOnly: Boolean = initialHttpsOnly
     private var uaSpoof: Boolean = initialUaSpoof
+    private var thirdPartyCookies: Boolean = initialThirdPartyCookies
     private var scriptHandler: ScriptHandler? = null
     private var fallbackInjected = false
+    private var destroyed = false
 
     val webView: WebView = WebView(context)
 
@@ -77,17 +82,24 @@ class WebViewWrapper(
 
         CookieManager.getInstance().apply {
             setAcceptCookie(true)
-            setAcceptThirdPartyCookies(webView, false)
+            setAcceptThirdPartyCookies(webView, thirdPartyCookies)
         }
 
         webView.addJavascriptInterface(Bridge(), BRIDGE_NAME)
-        webView.webChromeClient = WebChromeClient()
+        webView.webChromeClient = object : WebChromeClient() {
+            override fun onReceivedTitle(view: WebView?, title: String?) {
+                super.onReceivedTitle(view, title)
+                if (!title.isNullOrBlank()) {
+                    onEvent(BrowserEvent.TitleChanged(tabId, title))
+                }
+            }
+        }
         webView.webViewClient = object : WebViewClient() {
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                 super.onPageStarted(view, url, favicon)
                 fallbackInjected = false
-                onEvent(BrowserEvent.Loading(true))
-                url?.let { onEvent(BrowserEvent.UrlChanged(it)) }
+                onEvent(BrowserEvent.Loading(tabId, true))
+                url?.let { onEvent(BrowserEvent.UrlChanged(tabId, it)) }
                 if (!supportsDocumentStart && url != null) {
                     injectFallback()
                 }
@@ -96,15 +108,10 @@ class WebViewWrapper(
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
-                onEvent(BrowserEvent.Loading(false))
-                onEvent(
-                    BrowserEvent.NavigationState(
-                        canGoBack = view?.canGoBack() == true,
-                        canGoForward = view?.canGoForward() == true,
-                    ),
-                )
+                onEvent(BrowserEvent.Loading(tabId, false))
+                emitNavigationState(view)
                 if (url != null) {
-                    onEvent(BrowserEvent.PageFinished(url, view?.title.orEmpty()))
+                    onEvent(BrowserEvent.PageFinished(tabId, url, view?.title.orEmpty()))
                 }
                 if (!supportsDocumentStart && !fallbackInjected) {
                     injectFallback()
@@ -114,13 +121,8 @@ class WebViewWrapper(
 
             override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
                 super.doUpdateVisitedHistory(view, url, isReload)
-                onEvent(
-                    BrowserEvent.NavigationState(
-                        canGoBack = view?.canGoBack() == true,
-                        canGoForward = view?.canGoForward() == true,
-                    ),
-                )
-                url?.let { onEvent(BrowserEvent.UrlChanged(it)) }
+                emitNavigationState(view)
+                url?.let { onEvent(BrowserEvent.UrlChanged(tabId, it)) }
             }
 
             override fun shouldOverrideUrlLoading(
@@ -130,12 +132,25 @@ class WebViewWrapper(
                 val uri = request?.url ?: return false
                 val scheme = uri.scheme?.lowercase(Locale.ROOT).orEmpty()
                 if (request.isForMainFrame) {
+                    val target = uri.toString()
+                    if (isGoogleAuthUrl(target)) {
+                        // Google blocks OAuth inside embedded WebViews. Hand the
+                        // page to a real browser (Custom Tabs) instead of trying
+                        // to disguise the WebView user agent.
+                        onEvent(BrowserEvent.GoogleLoginDetected(tabId, target))
+                        return true
+                    }
                     if (httpsOnly && scheme == "http") {
-                        onEvent(BrowserEvent.Error("HTTPS-only aktif: navigasi http:// diblokir."))
+                        onEvent(
+                            BrowserEvent.Error(
+                                tabId,
+                                "HTTPS-only aktif: navigasi http:// diblokir.",
+                            ),
+                        )
                         return true
                     }
                     if (scheme != "http" && scheme != "https" && scheme != "about") {
-                        onEvent(BrowserEvent.Error("Skema URL tidak didukung: $scheme"))
+                        onEvent(BrowserEvent.Error(tabId, "Skema URL tidak didukung: $scheme"))
                         return true
                     }
                 }
@@ -149,8 +164,13 @@ class WebViewWrapper(
             ) {
                 super.onReceivedError(view, request, error)
                 if (request?.isForMainFrame == true) {
-                    onEvent(BrowserEvent.Loading(false))
-                    onEvent(BrowserEvent.Error("Gagal memuat halaman: ${error?.description ?: ""}"))
+                    onEvent(BrowserEvent.Loading(tabId, false))
+                    onEvent(
+                        BrowserEvent.Error(
+                            tabId,
+                            "Gagal memuat halaman: ${error?.description ?: ""}",
+                        ),
+                    )
                 }
             }
 
@@ -158,10 +178,11 @@ class WebViewWrapper(
                 view: WebView?,
                 detail: RenderProcessGoneDetail?,
             ): Boolean {
-                onEvent(BrowserEvent.Loading(false))
+                onEvent(BrowserEvent.Loading(tabId, false))
                 onEvent(
                     BrowserEvent.Error(
-                        "Proses render WebView berhenti. Muat ulang aplikasi untuk melanjutkan.",
+                        tabId,
+                        "Proses render tab ini berhenti. Tutup tab lalu buka kembali.",
                     ),
                 )
                 return true
@@ -175,7 +196,7 @@ class WebViewWrapper(
         val url = normalizeUrl(raw)
         if (url.isBlank()) return
         if (httpsOnly && url.startsWith("http://", ignoreCase = true)) {
-            onEvent(BrowserEvent.Error("HTTPS-only aktif: navigasi http:// diblokir."))
+            onEvent(BrowserEvent.Error(tabId, "HTTPS-only aktif: navigasi http:// diblokir."))
             return
         }
         webView.loadUrl(url)
@@ -193,12 +214,19 @@ class WebViewWrapper(
         webView.reload()
     }
 
+    fun currentUrl(): String? = webView.url
+
+    fun canGoBack(): Boolean = webView.canGoBack()
+
+    fun canGoForward(): Boolean = webView.canGoForward()
+
     fun setSpoofEnabled(enabled: Boolean) {
         evaluate(
             "(function(){try{if(window.__fg){window.__fg.setEnabled($enabled);}}catch(e){}})()",
         )
         onEvent(
             BrowserEvent.StatusChanged(
+                tabId,
                 if (enabled) SpoofStatus.ON else SpoofStatus.OFF,
             ),
         )
@@ -230,15 +258,28 @@ class WebViewWrapper(
         notifyStatus(webView.url)
     }
 
+    fun setThirdPartyCookies(enabled: Boolean) {
+        if (thirdPartyCookies == enabled) return
+        thirdPartyCookies = enabled
+        CookieManager.getInstance().setAcceptThirdPartyCookies(webView, enabled)
+        CookieManager.getInstance().flush()
+    }
+
     fun onPause() {
-        webView.onPause()
+        runCatching { webView.onPause() }
     }
 
     fun onResume() {
-        webView.onResume()
+        runCatching { webView.onResume() }
+    }
+
+    fun flushCookies() {
+        runCatching { CookieManager.getInstance().flush() }
     }
 
     fun destroy() {
+        if (destroyed) return
+        destroyed = true
         mainHandler.removeCallbacksAndMessages(null)
         runCatching { scriptHandler?.remove() }
         scriptHandler = null
@@ -248,6 +289,17 @@ class WebViewWrapper(
         runCatching { webView.clearHistory() }
         runCatching { webView.removeAllViews() }
         runCatching { webView.destroy() }
+        flushCookies()
+    }
+
+    private fun emitNavigationState(view: WebView?) {
+        onEvent(
+            BrowserEvent.NavigationState(
+                tabId = tabId,
+                canGoBack = view?.canGoBack() == true,
+                canGoForward = view?.canGoForward() == true,
+            ),
+        )
     }
 
     private fun registerDocumentStartScript() {
@@ -277,12 +329,12 @@ class WebViewWrapper(
             supportsDocumentStart -> SpoofStatus.ON
             else -> SpoofStatus.PARTIAL
         }
-        onEvent(BrowserEvent.StatusChanged(status))
+        onEvent(BrowserEvent.StatusChanged(tabId, status))
     }
 
     private fun probeStatus() {
         if (webView.url == null) {
-            onEvent(BrowserEvent.StatusChanged(SpoofStatus.OFF))
+            onEvent(BrowserEvent.StatusChanged(tabId, SpoofStatus.OFF))
             return
         }
         evaluate(PROBE_SCRIPT) { raw ->
@@ -296,7 +348,7 @@ class WebViewWrapper(
                 hasErrors -> SpoofStatus.PARTIAL
                 else -> SpoofStatus.ON
             }
-            onEvent(BrowserEvent.StatusChanged(status))
+            onEvent(BrowserEvent.StatusChanged(tabId, status))
         }
     }
 
@@ -328,6 +380,19 @@ class WebViewWrapper(
                 ?.take(MAX_LOG_LENGTH)
                 ?: return
             mainHandler.post { onEvent(BrowserEvent.Log(clean)) }
+        }
+
+        @JavascriptInterface
+        fun openUrl(url: String?) {
+            val target = url?.trim().orEmpty()
+            if (target.isEmpty()) return
+            val normalized = normalizeUrl(target)
+            if (!normalized.startsWith("http://", ignoreCase = true) &&
+                !normalized.startsWith("https://", ignoreCase = true)
+            ) {
+                return
+            }
+            mainHandler.post { onNewTabRequested(normalized) }
         }
     }
 

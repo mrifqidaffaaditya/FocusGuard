@@ -35,6 +35,10 @@ class SettingsRepository @Inject constructor(
         decode(prefs[Keys.HISTORY], emptyList())
     }
 
+    val session: Flow<BrowserSession> = dataStore.data.map { prefs ->
+        decode(prefs[Keys.SESSION], BrowserSession())
+    }
+
     suspend fun updateSettings(transform: (AppSettings) -> AppSettings) {
         dataStore.edit { prefs ->
             val current = decode(prefs[Keys.SETTINGS], AppSettings())
@@ -79,6 +83,16 @@ class SettingsRepository @Inject constructor(
         }
     }
 
+    suspend fun saveSession(urls: List<String>, activeIndex: Int) {
+        dataStore.edit { prefs ->
+            val session = BrowserSession(
+                urls = urls.filter { it.isNotBlank() }.take(MAX_TABS),
+                activeIndex = activeIndex.coerceAtLeast(0),
+            )
+            prefs[Keys.SESSION] = json.encodeToString(BrowserSession.serializer(), session)
+        }
+    }
+
     private inline fun <reified T> decode(raw: String?, fallback: T): T {
         if (raw.isNullOrBlank()) return fallback
         return runCatching { json.decodeFromString<T>(raw) }.getOrDefault(fallback)
@@ -88,9 +102,11 @@ class SettingsRepository @Inject constructor(
         val SETTINGS = stringPreferencesKey("settings_json")
         val ORIGINS = stringPreferencesKey("origin_overrides_json")
         val HISTORY = stringPreferencesKey("history_json")
+        val SESSION = stringPreferencesKey("browser_session_json")
     }
 
     private companion object {
         const val MAX_HISTORY = 30
+        const val MAX_TABS = 8
     }
 }

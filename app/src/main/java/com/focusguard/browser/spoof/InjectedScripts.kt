@@ -294,6 +294,51 @@ object InjectedScripts {
     fail('__fg', e);
   }
 
+  // Route window.open()/target=_blank into a real FocusGuard tab instead of a
+  // popup window that WebView cannot display.
+  try {
+    var realOpen = window.open;
+    window.open = function (url) {
+      try {
+        if (url && window.FocusGuardBridge && window.FocusGuardBridge.openUrl) {
+          var targetUrl = String(url);
+          try { targetUrl = new URL(targetUrl, location.href).href; } catch (e) {}
+          window.FocusGuardBridge.openUrl(targetUrl);
+          return null;
+        }
+      } catch (e) {}
+      try {
+        return realOpen ? realOpen.apply(window, arguments) : null;
+      } catch (e) {
+        return null;
+      }
+    };
+    state.patches.windowOpen = true;
+  } catch (e) {
+    fail('windowOpen', e);
+  }
+
+  try {
+    doc.addEventListener('click', function (event) {
+      var node = event.target;
+      while (node && node.tagName !== 'A') { node = node.parentNode; }
+      if (!node || !node.href) { return; }
+      if (!/^https?:/i.test(node.href)) { return; }
+      var target = (node.getAttribute('target') || '').toLowerCase();
+      if (target !== '_blank') { return; }
+      try {
+        event.preventDefault();
+        event.stopPropagation();
+        if (window.FocusGuardBridge && window.FocusGuardBridge.openUrl) {
+          window.FocusGuardBridge.openUrl(String(node.href));
+        }
+      } catch (e) {}
+    }, true);
+    state.patches.newTabLinks = true;
+  } catch (e) {
+    fail('newTabLinks', e);
+  }
+
   log('spoof-ready:' + (state.enabled ? 'on' : 'off'));
 })();"""
 }

@@ -17,6 +17,16 @@ behaves when Page Visibility and focus signals are spoofed.
 ## Features
 
 - Load any URL in a WebView with back/forward/reload controls.
+- **Multi-tab browsing** with a tab strip, per-tab title/loading state, up to 8
+  tabs, and session restore (open tabs and the active tab come back after the
+  app restarts).
+- **Persistent login sessions**: cookies, `localStorage`, and form data stay in
+  the WebView. A "Hapus data login & data situs" action clears them on demand.
+- **Google login fallback**: Google blocks OAuth inside embedded WebViews
+  (`disallowed_useragent`). FocusGuard detects `accounts.google.com`, explains
+  the restriction, and offers to open the page in Chrome Custom Tabs instead of
+  trying to disguise the WebView.
+- `target="_blank"` links and `window.open()` open in a new FocusGuard tab.
 - Document-start injection through
   `WebViewCompat.addDocumentStartJavaScript()` (AndroidX WebKit), with an
   `onPageStarted` + `evaluateJavascript` fallback for older WebViews.
@@ -39,18 +49,22 @@ behaves when Page Visibility and focus signals are spoofed.
 
 ## Non-goals
 
-- Not a Chrome replacement (no tabs, sync, or extensions).
+- Not a full Chrome replacement (no sync, extensions, or password manager).
 - Does not defeat native/OS-level proctoring or lockdown browsers.
-- Does not store credentials or perform HTTPS MITM.
+- Does not store account passwords or perform HTTPS MITM.
+- Cannot complete Google OAuth inside the WebView: Google blocks it by design.
+  Custom Tabs opens the login in a real browser, but the resulting Google
+  session is **not** transferred back into FocusGuard's WebView. Sites that
+  require Google SSO may still reject the embedded session.
 
 ## Project layout
 
 ```
 app/src/main/java/com/focusguard/browser/
-├─ ui/       Compose screen, toolbar, settings sheet, ViewModel
-├─ web/      WebViewWrapper, WebViewClient, URL helpers
+├─ ui/       Compose screen, tab strip, toolbar, settings sheet, ViewModel
+├─ web/      TabManager, WebViewWrapper, WebViewClient, URL helpers
 ├─ spoof/    InjectedScripts.kt, SpoofConfig, SpoofStatus
-├─ data/     DataStore-backed settings/history repository
+├─ data/     DataStore-backed settings/history/session repository
 └─ di/       Hilt DataStore module
 ```
 
@@ -72,7 +86,7 @@ Push to `main` or run the workflow manually:
 2. Select **Build APK** → **Run workflow**.
 3. Download `app-debug-apk` from the run summary.
 
-Release builds run on tags such as `v1.0.0`. Add these repository secrets
+Release builds run on tags such as `v1.1.0`. Add these repository secrets
 first (Settings → Secrets and variables → Actions):
 
 | Secret | Purpose |
@@ -93,8 +107,8 @@ base64 -w 0 release.keystore > keystore.b64
 Then create a tag:
 
 ```bash
-git tag v1.0.0
-git push origin v1.0.0
+git tag v1.1.0
+git push origin v1.1.0
 ```
 
 ## Manual test page
@@ -106,6 +120,12 @@ with FocusGuard.
 
 ## Limitations
 
+- Background tabs are detached from the view hierarchy and paused to save
+  memory/CPU. Audio or video in a background tab may pause until you return to
+  it.
+- Google OAuth cannot complete inside the WebView. The Custom Tabs fallback
+  opens the real browser, but that browser session is separate from FocusGuard,
+  so the site may still ask you to sign in again.
 - A page can still fingerprint the WebView (UA client hints, canvas, WebGL,
   missing Chrome APIs, etc.). The optional UA spoof only changes
   `navigator.userAgent` and the HTTP User-Agent header.

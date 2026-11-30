@@ -9,6 +9,7 @@ data class AppSettings(
     val uaSpoof: Boolean = false,
     val blockWebRtc: Boolean = false,
     val logging: Boolean = true,
+    val thirdPartyCookies: Boolean = true,
     val lastUrl: String = "https://example.com",
 )
 
@@ -17,4 +18,10 @@ data class HistoryEntry(
     val url: String,
     val title: String = "",
     val visitedAt: Long = 0L,
+)
+
+@Serializable
+data class BrowserSession(
+    val urls: List<String> = emptyList(),
+    val activeIndex: Int = 0,
 )
