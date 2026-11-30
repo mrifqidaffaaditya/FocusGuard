@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>FocusGuard — Test Page</title>
+  <style>
+    :root { color-scheme: light dark; }
+    body { font-family: system-ui, -apple-system, sans-serif; margin: 0; padding: 24px; line-height: 1.5; }
+    h1 { font-size: 1.4rem; margin: 0 0 8px; }
+    p { margin: 0 0 16px; color: #64748b; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin-bottom: 20px; }
+    .card { border: 1px solid #cbd5e1; border-radius: 12px; padding: 14px; }
+    .label { font-size: .75rem; text-transform: uppercase; letter-spacing: .05em; color: #64748b; }
+    .value { font-size: 1.5rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+    .ok { color: #047857; }
+    .bad { color: #b91c1c; }
+    button { font: inherit; padding: 10px 14px; border-radius: 10px; border: 1px solid #94a3b8; background: transparent; }
+    pre { background: #0f172a; color: #e2e8f0; padding: 14px; border-radius: 12px; overflow: auto; font-size: .8rem; min-height: 140px; }
+    code { font-family: ui-monospace, monospace; }
+  </style>
+</head>
+<body>
+  <h1>FocusGuard — Simulasi Deteksi Fokus</h1>
+  <p>
+    Halaman ini membaca Page Visibility API, <code>document.hasFocus()</code>, dan
+    event fokus. Bandingkan hasilnya di Chrome biasa dan di FocusGuard.
+  </p>
+
+  <div class="grid">
+    <div class="card"><div class="label">document.hidden</div><div id="hidden" class="value">—</div></div>
+    <div class="card"><div class="label">visibilityState</div><div id="visibility" class="value">—</div></div>
+    <div class="card"><div class="label">hasFocus()</div><div id="focus" class="value">—</div></div>
+    <div class="card"><div class="label">blur events</div><div id="blurCount" class="value">0</div></div>
+    <div class="card"><div class="label">visibilitychange</div><div id="visCount" class="value">0</div></div>
+    <div class="card"><div class="label">pagehide</div><div id="hideCount" class="value">0</div></div>
+  </div>
+
+  <p>
+    <button id="check">Cek ulang</button>
+    <button id="redefine">Coba timpa hasFocus()</button>
+  </p>
+
+  <pre id="log"></pre>
+
+  <script>
+    (function () {
+      'use strict';
+      var blurCount = 0;
+      var visCount = 0;
+      var hideCount = 0;
+      var logEl = document.getElementById('log');
+
+      function log(message) {
+        var time = new Date().toLocaleTimeString();
+        logEl.textContent = '[' + time + '] ' + message + '\n' + logEl.textContent;
+      }
+
+      function paint() {
+        var hiddenEl = document.getElementById('hidden');
+        hiddenEl.textContent = String(document.hidden);
+        hiddenEl.className = 'value ' + (document.hidden ? 'bad' : 'ok');
+
+        var visEl = document.getElementById('visibility');
+        visEl.textContent = document.visibilityState;
+        visEl.className = 'value ' + (document.visibilityState === 'visible' ? 'ok' : 'bad');
+
+        var focusEl = document.getElementById('focus');
+        focusEl.textContent = String(document.hasFocus());
+        focusEl.className = 'value ' + (document.hasFocus() ? 'ok' : 'bad');
+
+        document.getElementById('blurCount').textContent = String(blurCount);
+        document.getElementById('visCount').textContent = String(visCount);
+        document.getElementById('hideCount').textContent = String(hideCount);
+      }
+
+      window.addEventListener('blur', function () {
+        blurCount += 1;
+        log('EVENT blur terdeteksi');
+        paint();
+      });
+
+      document.addEventListener('visibilitychange', function () {
+        visCount += 1;
+        log('EVENT visibilitychange: ' + document.visibilityState);
+        paint();
+      });
+
+      window.addEventListener('pagehide', function () {
+        hideCount += 1;
+        log('EVENT pagehide terdeteksi');
+        paint();
+      });
+
+      document.getElementById('check').addEventListener('click', function () {
+        paint();
+        log('Cek manual: hidden=' + document.hidden + ', state=' + document.visibilityState + ', hasFocus=' + document.hasFocus());
+      });
+
+      document.getElementById('redefine').addEventListener('click', function () {
+        try {
+          Object.defineProperty(document, 'hasFocus', {
+            configurable: true,
+            value: function () { return false; }
+          });
+          log('hasFocus berhasil ditimpa (spoof gagal)');
+        } catch (error) {
+          log('hasFocus gagal ditimpa: ' + error.message);
+        }
+        paint();
+      });
+
+      paint();
+      log('Halaman uji siap. Tekan tombol Home lalu kembali untuk memicu blur.');
+    })();
+  </script>
+</body>
+</html>
