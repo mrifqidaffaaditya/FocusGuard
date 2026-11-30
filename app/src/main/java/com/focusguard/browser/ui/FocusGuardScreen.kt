@@ -289,7 +289,7 @@ fun FocusGuardScreen(viewModel: BrowserViewModel) {
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
-                    .background(Color.WHITE),
+                    .background(Color.White),
             ) {
                 val active = state.activeTab
                 if (active != null) {
