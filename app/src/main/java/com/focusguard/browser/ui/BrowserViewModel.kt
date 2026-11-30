@@ -273,6 +273,20 @@ class BrowserViewModel @Inject constructor(
         _uiState.update { it.copy(showTelemetrySheet = false) }
     }
 
+    fun toggleStatsHud() {
+        val next = !_uiState.value.settings.showStatsHud
+        setStatsHudVisible(next)
+    }
+
+    fun setStatsHudVisible(visible: Boolean) {
+        _uiState.update { current ->
+            current.copy(settings = current.settings.copy(showStatsHud = visible))
+        }
+        viewModelScope.launch {
+            repository.updateSettings { it.copy(showStatsHud = visible) }
+        }
+    }
+
     private suspend fun updateTelemetry() {
         val current = _uiState.value.currentUrl
         val connType = telemetryManager.getConnectionType()

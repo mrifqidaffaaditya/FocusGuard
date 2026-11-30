@@ -11,6 +11,7 @@ data class AppSettings(
     val logging: Boolean = true,
     val thirdPartyCookies: Boolean = true,
     val googleLoginCompat: Boolean = true,
+    val showStatsHud: Boolean = true,
     val lastUrl: String = "https://example.com",
 )
 

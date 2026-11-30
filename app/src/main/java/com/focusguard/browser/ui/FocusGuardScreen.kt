@@ -11,8 +11,10 @@ import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
@@ -42,6 +44,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.ArrowForward
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Fullscreen
@@ -257,11 +260,18 @@ fun FocusGuardScreen(viewModel: BrowserViewModel) {
                         onOpenTelemetry = viewModel::toggleTelemetrySheet,
                     )
 
-                    TelemetryStatsBar(
-                        state = state,
-                        onToggleSpoof = viewModel::toggleSpoofForCurrentOrigin,
-                        onOpenTelemetry = viewModel::toggleTelemetrySheet,
-                    )
+                    AnimatedVisibility(
+                        visible = state.settings.showStatsHud,
+                        enter = fadeIn() + expandVertically(),
+                        exit = fadeOut() + shrinkVertically(),
+                    ) {
+                        TelemetryStatsBar(
+                            state = state,
+                            onToggleSpoof = viewModel::toggleSpoofForCurrentOrigin,
+                            onOpenTelemetry = viewModel::toggleTelemetrySheet,
+                            onHide = viewModel::toggleStatsHud,
+                        )
+                    }
 
                     if (state.isLoading) {
                         LinearProgressIndicator(
@@ -351,6 +361,7 @@ fun FocusGuardScreen(viewModel: BrowserViewModel) {
             state = state,
             onDismiss = viewModel::hideTelemetrySheet,
             onToggleSpoof = viewModel::toggleSpoofForCurrentOrigin,
+            onToggleStatsHud = viewModel::toggleStatsHud,
         )
     }
 
@@ -457,29 +468,62 @@ private fun CompactBrowserBar(
 
                     Spacer(Modifier.width(6.dp))
 
-                    // Address input
-                    BasicTextField(
-                        value = state.inputUrl,
-                        onValueChange = onUrlChange,
+                    // Address / Search input with placeholder
+                    Box(
                         modifier = Modifier.weight(1f),
-                        singleLine = true,
-                        textStyle = TextStyle(
-                            color = MaterialTheme.colorScheme.onSurface,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium,
-                        ),
-                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Uri,
-                            imeAction = ImeAction.Go,
-                        ),
-                        keyboardActions = KeyboardActions(onGo = {
-                            focusManager.clearFocus()
-                            onSubmit()
-                        }),
-                    )
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        if (state.inputUrl.isEmpty()) {
+                            Text(
+                                text = "Cari di Google atau ketik URL...",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+                                fontSize = 13.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        BasicTextField(
+                            value = state.inputUrl,
+                            onValueChange = onUrlChange,
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            textStyle = TextStyle(
+                                color = MaterialTheme.colorScheme.onSurface,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                            ),
+                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Text,
+                                imeAction = ImeAction.Go,
+                                autoCorrect = false,
+                            ),
+                            keyboardActions = KeyboardActions(onGo = {
+                                focusManager.clearFocus()
+                                onSubmit()
+                            }),
+                        )
+                    }
 
-                    // Trailing reload/progress button
+                    // Quick Clear button when input is not empty
+                    if (state.inputUrl.isNotEmpty()) {
+                        IconButton(
+                            onClick = { onUrlChange("") },
+                            modifier = Modifier.size(24.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Hapus teks",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
+                        Spacer(Modifier.width(2.dp))
+                    }
+
+                    // Trailing reload/go/progress button
+                    val isEditingDifferent = state.inputUrl.isNotBlank() &&
+                        state.inputUrl.trim() != state.currentUrl.trim()
                     IconButton(
                         onClick = {
                             focusManager.clearFocus()
@@ -495,9 +539,9 @@ private fun CompactBrowserBar(
                             )
                         } else {
                             Icon(
-                                imageVector = Icons.Default.Refresh,
-                                contentDescription = "Muat ulang",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                imageVector = if (isEditingDifferent) Icons.Default.ArrowForward else Icons.Default.Refresh,
+                                contentDescription = if (isEditingDifferent) "Kunjungi" else "Muat ulang",
+                                tint = if (isEditingDifferent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(15.dp),
                             )
                         }
@@ -589,6 +633,7 @@ private fun TelemetryStatsBar(
     state: BrowserUiState,
     onToggleSpoof: () -> Unit,
     onOpenTelemetry: () -> Unit,
+    onHide: () -> Unit,
 ) {
     val telemetry = state.telemetry
 
@@ -601,7 +646,7 @@ private fun TelemetryStatsBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 3.dp),
+                .padding(horizontal = 8.dp, vertical = 3.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
@@ -710,10 +755,10 @@ private fun TelemetryStatsBar(
                 }
             }
 
-            // Security & RAM
+            // Security, RAM & Close/Collapse Button
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
             ) {
                 Text(
                     text = if (telemetry.isSecure) "TLS" else "HTTP",
@@ -733,6 +778,18 @@ private fun TelemetryStatsBar(
                     fontFamily = FontFamily.Monospace,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                Spacer(Modifier.width(2.dp))
+                IconButton(
+                    onClick = onHide,
+                    modifier = Modifier.size(18.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Sembunyikan HUD",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                        modifier = Modifier.size(11.dp),
+                    )
+                }
             }
         }
     }
@@ -915,6 +972,7 @@ private fun TelemetryBottomSheet(
     state: BrowserUiState,
     onDismiss: () -> Unit,
     onToggleSpoof: () -> Unit,
+    onToggleStatsHud: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val telemetry = state.telemetry
@@ -1011,12 +1069,49 @@ private fun TelemetryBottomSheet(
                     TelemetryRow("document.visibilityState", if (state.spoofEnabledForCurrentOrigin) "\"visible\" (Spoofed)" else "Normal")
                     TelemetryRow("document.hidden", if (state.spoofEnabledForCurrentOrigin) "false (Spoofed)" else "Normal")
                     TelemetryRow("document.hasFocus()", if (state.spoofEnabledForCurrentOrigin) "true (Spoofed)" else "Normal")
+                    TelemetryRow("Framerate Virtualizer", if (state.spoofEnabledForCurrentOrigin) "rAF ~60 FPS stabil (Anti-Throttle)" else "Normal")
+                    TelemetryRow("Anti-Idle Heartbeat", if (state.spoofEnabledForCurrentOrigin) "Mikro-interaksi 4-8s aktif" else "Nonaktif")
+                    TelemetryRow("Native Code Camouflage", if (state.spoofEnabledForCurrentOrigin) "Function.toString [native code]" else "Normal")
                     TelemetryRow("Event Guards", if (state.spoofEnabledForCurrentOrigin) "blur, visibilitychange DIBLOKIR" else "Normal")
                     TelemetryRow("User-Agent Masking", if (state.config.googleLoginCompat) "Chrome Mobile (Clean)" else "Default WebView")
                 }
             }
 
             Spacer(Modifier.height(14.dp))
+
+            // Card 3: Toggle HUD Bar Visibility
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Bar Status HUD di Atas",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = "Tampilkan bar ringkas koneksi & kecepatan di bawah bilah URL.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = state.settings.showStatsHud,
+                        onCheckedChange = { onToggleStatsHud() },
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
 
             // Toggle for current origin
             Surface(
@@ -1253,6 +1348,14 @@ private fun SettingsSheet(
                 description = "Catat event yang diblokir dan status injeksi.",
                 checked = state.settings.logging,
                 onCheckedChange = { value -> onUpdateSettings { it.copy(logging = value) } },
+            )
+
+            SettingsSection("Tampilan & Antarmuka")
+            SettingSwitch(
+                title = "Tampilkan Bar Status HUD & Hiasan",
+                description = "Menampilkan bar info koneksi, ping, kecepatan bandwidth, status stealth, dan RAM di bagian atas.",
+                checked = state.settings.showStatsHud,
+                onCheckedChange = { value -> onUpdateSettings { it.copy(showStatsHud = value) } },
             )
 
             SettingsSection("Riwayat")

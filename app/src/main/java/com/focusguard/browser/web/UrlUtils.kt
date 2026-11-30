@@ -1,20 +1,38 @@
 package com.focusguard.browser.web
 
 import android.net.Uri
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
 import java.util.Locale
 
 const val DEFAULT_URL = "https://example.com"
+const val SEARCH_ENGINE_URL = "https://www.google.com/search?q="
 
 fun normalizeUrl(raw: String): String {
     val trimmed = raw.trim()
     if (trimmed.isEmpty()) return ""
     if (trimmed.startsWith("http://", ignoreCase = true) ||
         trimmed.startsWith("https://", ignoreCase = true) ||
-        trimmed.startsWith("about:", ignoreCase = true)
+        trimmed.startsWith("about:", ignoreCase = true) ||
+        trimmed.startsWith("file://", ignoreCase = true) ||
+        trimmed.startsWith("javascript:", ignoreCase = true)
     ) {
         return trimmed
     }
     if (trimmed.contains("://")) return trimmed
+
+    // If input contains spaces or has no dot and is not localhost, treat as a search engine query
+    val isSearchQuery = trimmed.contains(" ") ||
+        trimmed.contains("\t") ||
+        (!trimmed.contains(".") && !trimmed.startsWith("localhost", ignoreCase = true))
+
+    if (isSearchQuery) {
+        val encoded = runCatching {
+            URLEncoder.encode(trimmed, StandardCharsets.UTF_8.name())
+        }.getOrDefault(trimmed)
+        return "$SEARCH_ENGINE_URL$encoded"
+    }
+
     return "https://$trimmed"
 }
 
