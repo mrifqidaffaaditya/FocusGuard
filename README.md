@@ -77,8 +77,8 @@ Requirements: JDK 17 and Android SDK 34.
 ```
 
 The debug APK is written to `app/build/outputs/apk/debug/` and named after the
-version, for example `FocusGuard-1.1.0-debug.apk`. Release builds use
-`FocusGuard-1.1.0-release.apk`.
+version, for example `FocusGuard-1.1.1-debug.apk`. Release builds use
+`FocusGuard-1.1.1-release.apk`.
 
 ## Build with GitHub Actions
 
@@ -88,7 +88,7 @@ Push to `main` or run the workflow manually:
 2. Select **Build APK** → **Run workflow**.
 3. Download `app-debug-apk` from the run summary.
 
-Release builds run on tags such as `v1.1.0`. Add these repository secrets
+Release builds run on tags such as `v1.1.1`. Add these repository secrets
 first (Settings → Secrets and variables → Actions):
 
 | Secret | Purpose |
@@ -109,8 +109,8 @@ base64 -w 0 release.keystore > keystore.b64
 Then create a tag:
 
 ```bash
-git tag v1.1.0
-git push origin v1.1.0
+git tag v1.1.1
+git push origin v1.1.1
 ```
 
 ## Manual test page
