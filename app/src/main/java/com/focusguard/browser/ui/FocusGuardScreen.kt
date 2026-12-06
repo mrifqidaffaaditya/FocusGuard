@@ -558,7 +558,8 @@ private fun SitePermissionDialog(
     onAllow: () -> Unit,
     onDeny: () -> Unit,
 ) {
-    val host = hostOf(permission.origin).ifBlank { permission.origin.ifBlank { "Situs ini" } }
+    val host = hostOf(permission.origin)?.takeIf { it.isNotBlank() }
+        ?: permission.origin.ifBlank { "Situs ini" }
     val message = when (permission) {
         is PendingSitePermission.WebResources -> {
             val items = describeRequestedResources(permission.request.resources)
