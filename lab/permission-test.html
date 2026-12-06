@@ -1,0 +1,321 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FocusGuard Permission &amp; File Test</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0f172a;
+      --card: #1e293b;
+      --border: #334155;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --ok: #22c55e;
+      --err: #ef4444;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 16px;
+      font-family: system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    h1 { font-size: 1.25rem; margin: 0 0 4px; }
+    .sub { color: var(--muted); font-size: 0.875rem; margin: 0 0 16px; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px;
+      margin-bottom: 14px;
+    }
+    .card h2 { font-size: 1rem; margin: 0 0 10px; }
+    .row { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+    button, .file-btn {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: #0284c7;
+      color: #fff;
+      padding: 8px 14px;
+      border-radius: 8px;
+      font-size: 0.875rem;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-block;
+    }
+    button.secondary { background: #334155; }
+    button.danger { background: #dc2626; }
+    input[type="file"] { display: none; }
+    video {
+      width: 100%;
+      max-height: 260px;
+      background: #020617;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+    }
+    .meter-wrap {
+      height: 12px;
+      background: #020617;
+      border-radius: 999px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+    }
+    .meter-bar {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, #22c55e, #eab308, #ef4444);
+      transition: width 60ms linear;
+    }
+    .status {
+      font-size: 0.825rem;
+      color: var(--muted);
+      margin-top: 6px;
+      word-break: break-word;
+    }
+    .status.ok { color: var(--ok); }
+    .status.err { color: var(--err); }
+    .preview-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+      gap: 8px;
+      margin-top: 8px;
+    }
+    .preview-item {
+      background: #0f172a;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 6px;
+      font-size: 0.75rem;
+    }
+    .preview-item img {
+      width: 100%;
+      height: 90px;
+      object-fit: cover;
+      border-radius: 6px;
+      margin-bottom: 4px;
+    }
+    pre {
+      margin: 0;
+      padding: 10px;
+      background: #020617;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      font-size: 0.75rem;
+      max-height: 180px;
+      overflow: auto;
+      white-space: pre-wrap;
+    }
+  </style>
+</head>
+<body>
+  <h1>FocusGuard Permission &amp; File Test</h1>
+  <p class="sub">Single-file HTML untuk menguji Kamera, Mikrofon, Lokasi, dan Upload/Capture File.</p>
+
+  <div class="card">
+    <h2>1. Kamera &amp; Mikrofon (WebRTC / getUserMedia)</h2>
+    <div class="row">
+      <button onclick="startMedia({ video: true, audio: false })">Test Kamera</button>
+      <button onclick="startMedia({ video: false, audio: true })">Test Mikrofon</button>
+      <button onclick="startMedia({ video: true, audio: true })">Test Kamera + Mic</button>
+      <button class="danger" onclick="stopMedia()">Stop</button>
+    </div>
+    <video id="videoPreview" autoplay playsinline muted></video>
+    <div style="margin-top: 10px;">
+      <div class="status" style="margin-bottom: 4px;">Level Mikrofon:</div>
+      <div class="meter-wrap"><div id="micMeter" class="meter-bar"></div></div>
+    </div>
+    <div id="mediaStatus" class="status">Belum dijalankan.</div>
+  </div>
+
+  <div class="card">
+    <h2>2. Lokasi (Geolocation)</h2>
+    <div class="row">
+      <button onclick="testLocation()">Minta Lokasi</button>
+    </div>
+    <div id="geoStatus" class="status">Belum dijalankan.</div>
+  </div>
+
+  <div class="card">
+    <h2>3. File &amp; Camera Capture (&lt;input type="file"&gt;)</h2>
+    <div class="row">
+      <label class="file-btn">Pilih 1 File<input type="file" onchange="handleFiles(this.files, 'Single file')" /></label>
+      <label class="file-btn">Pilih Banyak File<input type="file" multiple onchange="handleFiles(this.files, 'Multiple files')" /></label>
+      <label class="file-btn">Foto Kamera (capture)<input type="file" accept="image/*" capture="environment" onchange="handleFiles(this.files, 'Image capture')" /></label>
+      <label class="file-btn">Rekam Video (capture)<input type="file" accept="video/*" capture onchange="handleFiles(this.files, 'Video capture')" /></label>
+      <label class="file-btn">Audio / Dokumen<input type="file" accept="audio/*,.pdf,.txt" onchange="handleFiles(this.files, 'Audio/Doc')" /></label>
+    </div>
+    <div id="fileStatus" class="status">Belum ada file dipilih.</div>
+    <div id="filePreview" class="preview-grid"></div>
+  </div>
+
+  <div class="card">
+    <h2>4. Status Permissions API &amp; Log</h2>
+    <div class="row">
+      <button class="secondary" onclick="checkPermissions()">Cek Permissions API</button>
+      <button class="secondary" onclick="clearLog()">Bersihkan Log</button>
+    </div>
+    <pre id="logBox"></pre>
+  </div>
+
+  <script>
+    let activeStream = null;
+    let audioCtx = null;
+    let meterRaf = null;
+
+    function log(msg) {
+      const box = document.getElementById('logBox');
+      const time = new Date().toLocaleTimeString();
+      box.textContent = `[${time}] ${msg}\n` + box.textContent;
+    }
+
+    function clearLog() {
+      document.getElementById('logBox').textContent = '';
+    }
+
+    function setStatus(id, msg, type = '') {
+      const el = document.getElementById(id);
+      el.textContent = msg;
+      el.className = 'status' + (type ? ' ' + type : '');
+    }
+
+    function stopMedia() {
+      if (meterRaf) cancelAnimationFrame(meterRaf);
+      meterRaf = null;
+      if (audioCtx) {
+        audioCtx.close().catch(() => {});
+        audioCtx = null;
+      }
+      if (activeStream) {
+        activeStream.getTracks().forEach(t => t.stop());
+        activeStream = null;
+      }
+      document.getElementById('videoPreview').srcObject = null;
+      document.getElementById('micMeter').style.width = '0%';
+      setStatus('mediaStatus', 'Stream dihentikan.');
+      log('Media stream stopped.');
+    }
+
+    async function startMedia(constraints) {
+      stopMedia();
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        const msg = 'navigator.mediaDevices.getUserMedia tidak tersedia (butuh HTTPS / localhost).';
+        setStatus('mediaStatus', msg, 'err');
+        log(msg);
+        return;
+      }
+      try {
+        setStatus('mediaStatus', 'Meminta izin...');
+        const stream = await navigator.mediaDevices.getUserMedia(constraints);
+        activeStream = stream;
+        const tracks = stream.getTracks().map(t => `${t.kind}:${t.label || 'default'}`);
+        setStatus('mediaStatus', 'Aktif: ' + tracks.join(', '), 'ok');
+        log('getUserMedia OK -> ' + tracks.join(', '));
+
+        if (constraints.video) {
+          document.getElementById('videoPreview').srcObject = stream;
+        }
+        if (constraints.audio && stream.getAudioTracks().length > 0) {
+          startMicMeter(stream);
+        }
+      } catch (err) {
+        const msg = `Gagal (${err.name}): ${err.message}`;
+        setStatus('mediaStatus', msg, 'err');
+        log('getUserMedia ERROR -> ' + msg);
+      }
+    }
+
+    function startMicMeter(stream) {
+      const AudioContextCls = window.AudioContext || window.webkitAudioContext;
+      if (!AudioContextCls) return;
+      audioCtx = new AudioContextCls();
+      const source = audioCtx.createMediaStreamSource(stream);
+      const analyser = audioCtx.createAnalyser();
+      analyser.fftSize = 256;
+      source.connect(analyser);
+      const data = new Uint8Array(analyser.frequencyBinCount);
+      const bar = document.getElementById('micMeter');
+
+      function tick() {
+        analyser.getByteFrequencyData(data);
+        let sum = 0;
+        for (let i = 0; i < data.length; i++) sum += data[i];
+        const avg = sum / data.length;
+        const pct = Math.min(100, Math.round((avg / 128) * 100));
+        bar.style.width = pct + '%';
+        meterRaf = requestAnimationFrame(tick);
+      }
+      tick();
+    }
+
+    function testLocation() {
+      if (!navigator.geolocation) {
+        setStatus('geoStatus', 'Geolocation tidak didukung browser.', 'err');
+        return;
+      }
+      setStatus('geoStatus', 'Meminta izin lokasi...');
+      navigator.geolocation.getCurrentPosition(
+        pos => {
+          const { latitude, longitude, accuracy } = pos.coords;
+          const msg = `Lat: ${latitude.toFixed(6)}, Lng: ${longitude.toFixed(6)} (±${Math.round(accuracy)}m)`;
+          setStatus('geoStatus', msg, 'ok');
+          log('Geolocation OK -> ' + msg);
+        },
+        err => {
+          const msg = `Gagal (${err.code}): ${err.message}`;
+          setStatus('geoStatus', msg, 'err');
+          log('Geolocation ERROR -> ' + msg);
+        },
+        { enableHighAccuracy: true, timeout: 15000 }
+      );
+    }
+
+    function handleFiles(fileList, source) {
+      const files = Array.from(fileList || []);
+      const preview = document.getElementById('filePreview');
+      preview.innerHTML = '';
+      if (files.length === 0) {
+        setStatus('fileStatus', `${source}: Dibatalkan / tidak ada file.`);
+        log(`${source}: 0 file.`);
+        return;
+      }
+      setStatus('fileStatus', `${source}: ${files.length} file dipilih.`, 'ok');
+      files.forEach(file => {
+        log(`File: ${file.name} (${file.type || 'unknown'}, ${file.size} bytes)`);
+        const item = document.createElement('div');
+        item.className = 'preview-item';
+        if (file.type.startsWith('image/')) {
+          const img = document.createElement('img');
+          img.src = URL.createObjectURL(file);
+          item.appendChild(img);
+        }
+        const info = document.createElement('div');
+        info.textContent = `${file.name} (${Math.round(file.size / 1024)} KB)`;
+        item.appendChild(info);
+        preview.appendChild(item);
+      });
+    }
+
+    async function checkPermissions() {
+      if (!navigator.permissions || !navigator.permissions.query) {
+        log('Permissions API tidak tersedia.');
+        return;
+      }
+      for (const name of ['camera', 'microphone', 'geolocation']) {
+        try {
+          const res = await navigator.permissions.query({ name });
+          log(`Permission[${name}] = ${res.state}`);
+        } catch (e) {
+          log(`Permission[${name}] = unsupported (${e.message})`);
+        }
+      }
+    }
+
+    checkPermissions();
+  </script>
+</body>
+</html>

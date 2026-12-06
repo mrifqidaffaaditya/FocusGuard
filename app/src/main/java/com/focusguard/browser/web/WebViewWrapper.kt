@@ -6,14 +6,18 @@ import android.app.Dialog
 import android.content.Context
 import android.content.ContextWrapper
 import android.graphics.Bitmap
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.os.Message
 import android.view.KeyEvent
 import android.view.Window
 import android.webkit.CookieManager
+import android.webkit.GeolocationPermissions
 import android.webkit.JavascriptInterface
+import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -96,7 +100,7 @@ class WebViewWrapper(
             javaScriptCanOpenWindowsAutomatically = true
             setSupportMultipleWindows(true)
             allowFileAccess = false
-            allowContentAccess = false
+            allowContentAccess = true
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             cacheMode = WebSettings.LOAD_DEFAULT
             userAgentString = effectiveUserAgent()
@@ -125,6 +129,31 @@ class WebViewWrapper(
                 val message = resultMsg ?: return false
                 return showPopupWindow(message)
             }
+
+            override fun onPermissionRequest(request: PermissionRequest?) {
+                handlePermissionRequest(request)
+            }
+
+            override fun onPermissionRequestCanceled(request: PermissionRequest?) {
+                handlePermissionRequestCanceled(request)
+            }
+
+            override fun onGeolocationPermissionsShowPrompt(
+                origin: String?,
+                callback: GeolocationPermissions.Callback?,
+            ) {
+                handleGeolocationShowPrompt(origin, callback)
+            }
+
+            override fun onGeolocationPermissionsHidePrompt() {
+                handleGeolocationHidePrompt()
+            }
+
+            override fun onShowFileChooser(
+                webView: WebView?,
+                filePathCallback: ValueCallback<Array<Uri>>?,
+                fileChooserParams: FileChooserParams?,
+            ): Boolean = handleShowFileChooser(filePathCallback, fileChooserParams)
         }
         webView.webViewClient = object : WebViewClient() {
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
@@ -395,7 +424,7 @@ class WebViewWrapper(
             builtInZoomControls = true
             displayZoomControls = false
             allowFileAccess = false
-            allowContentAccess = false
+            allowContentAccess = true
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             cacheMode = WebSettings.LOAD_DEFAULT
             userAgentString = webView.settings.userAgentString
@@ -425,6 +454,31 @@ class WebViewWrapper(
                 super.onCloseWindow(window)
                 runCatching { dialog.dismiss() }
             }
+
+            override fun onPermissionRequest(request: PermissionRequest?) {
+                handlePermissionRequest(request)
+            }
+
+            override fun onPermissionRequestCanceled(request: PermissionRequest?) {
+                handlePermissionRequestCanceled(request)
+            }
+
+            override fun onGeolocationPermissionsShowPrompt(
+                origin: String?,
+                callback: GeolocationPermissions.Callback?,
+            ) {
+                handleGeolocationShowPrompt(origin, callback)
+            }
+
+            override fun onGeolocationPermissionsHidePrompt() {
+                handleGeolocationHidePrompt()
+            }
+
+            override fun onShowFileChooser(
+                webView: WebView?,
+                filePathCallback: ValueCallback<Array<Uri>>?,
+                fileChooserParams: FileChooserParams?,
+            ): Boolean = handleShowFileChooser(filePathCallback, fileChooserParams)
         }
         popup.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(
@@ -477,6 +531,59 @@ class WebViewWrapper(
         )
         transport.webView = popup
         resultMsg.sendToTarget()
+        return true
+    }
+
+    private fun handlePermissionRequest(request: PermissionRequest?) {
+        if (request == null) return
+        mainHandler.post {
+            onEvent(BrowserEvent.WebPermissionRequested(tabId, request))
+        }
+    }
+
+    private fun handlePermissionRequestCanceled(request: PermissionRequest?) {
+        if (request == null) return
+        mainHandler.post {
+            onEvent(BrowserEvent.WebPermissionCanceled(tabId, request))
+        }
+    }
+
+    private fun handleGeolocationShowPrompt(
+        origin: String?,
+        callback: GeolocationPermissions.Callback?,
+    ) {
+        if (callback == null) return
+        mainHandler.post {
+            onEvent(
+                BrowserEvent.GeolocationPermissionRequested(
+                    tabId = tabId,
+                    origin = origin.orEmpty(),
+                    callback = callback,
+                ),
+            )
+        }
+    }
+
+    private fun handleGeolocationHidePrompt() {
+        mainHandler.post {
+            onEvent(BrowserEvent.GeolocationPermissionCanceled(tabId))
+        }
+    }
+
+    private fun handleShowFileChooser(
+        filePathCallback: ValueCallback<Array<Uri>>?,
+        fileChooserParams: WebChromeClient.FileChooserParams?,
+    ): Boolean {
+        if (filePathCallback == null) return false
+        mainHandler.post {
+            onEvent(
+                BrowserEvent.FileChooserRequested(
+                    tabId = tabId,
+                    filePathCallback = filePathCallback,
+                    fileChooserParams = fileChooserParams,
+                ),
+            )
+        }
         return true
     }
 

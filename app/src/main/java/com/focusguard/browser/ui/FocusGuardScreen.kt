@@ -1,7 +1,9 @@
 package com.focusguard.browser.ui
 
+import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.view.ViewGroup
 import android.webkit.CookieManager
@@ -9,7 +11,10 @@ import android.webkit.WebStorage
 import android.webkit.WebViewDatabase
 import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.browser.customtabs.CustomTabsIntent
+import androidx.core.content.ContextCompat
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -105,8 +110,19 @@ import com.focusguard.browser.spoof.SpoofStatus
 import com.focusguard.browser.telemetry.TelemetryState
 import com.focusguard.browser.web.BrowserCommand
 import com.focusguard.browser.web.BrowserEvent
+import com.focusguard.browser.web.PendingFileChooser
+import com.focusguard.browser.web.PendingSitePermission
 import com.focusguard.browser.web.TabManager
+import com.focusguard.browser.web.buildFileChooserIntent
+import com.focusguard.browser.web.createCameraCaptureUri
+import com.focusguard.browser.web.describeRequestedResources
+import com.focusguard.browser.web.extractFileChooserResults
+import com.focusguard.browser.web.geolocationAndroidPermissions
+import com.focusguard.browser.web.grantedWebResources
+import com.focusguard.browser.web.hasAnyLocationPermission
 import com.focusguard.browser.web.hostOf
+import com.focusguard.browser.web.missingPermissions
+import com.focusguard.browser.web.requiredAndroidPermissions
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -116,7 +132,75 @@ fun FocusGuardScreen(viewModel: BrowserViewModel) {
     val lifecycleOwner = LocalLifecycleOwner.current
     val snackbarHostState = remember { SnackbarHostState() }
 
-    val onEvent: (BrowserEvent) -> Unit = remember(viewModel) {
+    var pendingSitePermission by remember { mutableStateOf<PendingSitePermission?>(null) }
+    var activePermissionGrant by remember { mutableStateOf<PendingSitePermission?>(null) }
+    var pendingFileChooser by remember { mutableStateOf<PendingFileChooser?>(null) }
+    var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
+
+    val fileChooserLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        val uris = extractFileChooserResults(context, result.resultCode, result.data, pendingCameraUri)
+        pendingFileChooser?.callback?.onReceiveValue(uris)
+        pendingFileChooser = null
+        pendingCameraUri = null
+    }
+
+    fun launchFileChooser(chooser: PendingFileChooser, includeCamera: Boolean) {
+        val cameraUri = if (includeCamera) createCameraCaptureUri(context) else null
+        pendingCameraUri = cameraUri
+        val intent = buildFileChooserIntent(
+            params = chooser.params,
+            cameraImageUri = cameraUri,
+            includeCamera = includeCamera && cameraUri != null,
+        )
+        runCatching {
+            fileChooserLauncher.launch(intent)
+        }.onFailure {
+            chooser.callback.onReceiveValue(null)
+            pendingFileChooser = null
+            pendingCameraUri = null
+            viewModel.onError(chooser.tabId, "Tidak ada aplikasi untuk memilih file.")
+        }
+    }
+
+    val cameraForFileLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        val chooser = pendingFileChooser ?: return@rememberLauncherForActivityResult
+        launchFileChooser(chooser, includeCamera = granted)
+    }
+
+    val sitePermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions(),
+    ) { _ ->
+        when (val grant = activePermissionGrant) {
+            is PendingSitePermission.WebResources -> {
+                val allowed = grantedWebResources(context, grant.request.resources)
+                if (allowed.isNotEmpty()) {
+                    grant.request.grant(allowed)
+                } else {
+                    grant.request.deny()
+                }
+            }
+            is PendingSitePermission.Geolocation -> {
+                val allowed = hasAnyLocationPermission(context)
+                grant.callback.invoke(grant.origin, allowed, false)
+            }
+            null -> Unit
+        }
+        activePermissionGrant = null
+    }
+
+    fun denyPendingSitePermission(permission: PendingSitePermission?) {
+        when (permission) {
+            is PendingSitePermission.WebResources -> permission.request.deny()
+            is PendingSitePermission.Geolocation -> permission.callback.invoke(permission.origin, false, false)
+            null -> Unit
+        }
+    }
+
+    val onEvent: (BrowserEvent) -> Unit = remember(viewModel, context) {
         { event ->
             when (event) {
                 is BrowserEvent.UrlChanged -> viewModel.onUrlChanged(event.tabId, event.url)
@@ -135,6 +219,55 @@ fun FocusGuardScreen(viewModel: BrowserViewModel) {
                     viewModel.onStatusChanged(event.tabId, event.status)
                 is BrowserEvent.GoogleLoginDetected ->
                     viewModel.onGoogleLoginDetected(event.url)
+                is BrowserEvent.WebPermissionRequested -> {
+                    denyPendingSitePermission(pendingSitePermission)
+                    pendingSitePermission = PendingSitePermission.WebResources(
+                        tabId = event.tabId,
+                        request = event.request,
+                    )
+                }
+                is BrowserEvent.WebPermissionCanceled -> {
+                    val current = pendingSitePermission as? PendingSitePermission.WebResources
+                    if (current?.request === event.request) {
+                        pendingSitePermission = null
+                    }
+                    val active = activePermissionGrant as? PendingSitePermission.WebResources
+                    if (active?.request === event.request) {
+                        activePermissionGrant = null
+                    }
+                }
+                is BrowserEvent.GeolocationPermissionRequested -> {
+                    denyPendingSitePermission(pendingSitePermission)
+                    pendingSitePermission = PendingSitePermission.Geolocation(
+                        tabId = event.tabId,
+                        origin = event.origin,
+                        callback = event.callback,
+                    )
+                }
+                is BrowserEvent.GeolocationPermissionCanceled -> {
+                    val current = pendingSitePermission as? PendingSitePermission.Geolocation
+                    if (current?.tabId == event.tabId) {
+                        pendingSitePermission = null
+                    }
+                }
+                is BrowserEvent.FileChooserRequested -> {
+                    pendingFileChooser?.callback?.onReceiveValue(null)
+                    val chooser = PendingFileChooser(
+                        tabId = event.tabId,
+                        callback = event.filePathCallback,
+                        params = event.fileChooserParams,
+                    )
+                    pendingFileChooser = chooser
+                    val hasCamera = ContextCompat.checkSelfPermission(
+                        context,
+                        Manifest.permission.CAMERA,
+                    ) == PackageManager.PERMISSION_GRANTED
+                    if (event.fileChooserParams?.isCaptureEnabled == true && !hasCamera) {
+                        cameraForFileLauncher.launch(Manifest.permission.CAMERA)
+                    } else {
+                        launchFileChooser(chooser, includeCamera = hasCamera)
+                    }
+                }
                 is BrowserEvent.Log -> viewModel.onLog(event.message)
                 is BrowserEvent.Error -> viewModel.onError(event.tabId, event.message)
                 is BrowserEvent.RenderProcessTerminated -> {
@@ -165,6 +298,11 @@ fun FocusGuardScreen(viewModel: BrowserViewModel) {
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
+            pendingFileChooser?.callback?.onReceiveValue(null)
+            pendingFileChooser = null
+            pendingCameraUri = null
+            denyPendingSitePermission(pendingSitePermission)
+            pendingSitePermission = null
             tabManager.destroy()
         }
     }
@@ -379,6 +517,72 @@ fun FocusGuardScreen(viewModel: BrowserViewModel) {
             },
         )
     }
+
+    pendingSitePermission?.let { permission ->
+        SitePermissionDialog(
+            permission = permission,
+            onAllow = {
+                pendingSitePermission = null
+                when (permission) {
+                    is PendingSitePermission.WebResources -> {
+                        val needed = requiredAndroidPermissions(permission.request.resources)
+                        val missing = missingPermissions(context, needed)
+                        if (missing.isEmpty()) {
+                            permission.request.grant(permission.request.resources)
+                        } else {
+                            activePermissionGrant = permission
+                            sitePermissionLauncher.launch(missing)
+                        }
+                    }
+                    is PendingSitePermission.Geolocation -> {
+                        if (hasAnyLocationPermission(context)) {
+                            permission.callback.invoke(permission.origin, true, false)
+                        } else {
+                            activePermissionGrant = permission
+                            sitePermissionLauncher.launch(geolocationAndroidPermissions())
+                        }
+                    }
+                }
+            },
+            onDeny = {
+                denyPendingSitePermission(permission)
+                pendingSitePermission = null
+            },
+        )
+    }
+}
+
+@Composable
+private fun SitePermissionDialog(
+    permission: PendingSitePermission,
+    onAllow: () -> Unit,
+    onDeny: () -> Unit,
+) {
+    val host = hostOf(permission.origin).ifBlank { permission.origin.ifBlank { "Situs ini" } }
+    val message = when (permission) {
+        is PendingSitePermission.WebResources -> {
+            val items = describeRequestedResources(permission.request.resources)
+            "$host meminta izin akses:\n• ${items.joinToString("\n• ")}"
+        }
+        is PendingSitePermission.Geolocation ->
+            "$host meminta izin untuk mengakses lokasi perangkat Anda."
+    }
+
+    AlertDialog(
+        onDismissRequest = onDeny,
+        title = { Text("Izin Akses Situs") },
+        text = { Text(message) },
+        confirmButton = {
+            TextButton(onClick = onAllow) {
+                Text("Izinkan")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDeny) {
+                Text("Tolak")
+            }
+        },
+    )
 }
 
 /**
